@@ -1,0 +1,328 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <title>Gestión de Personal</title>
+    <style>
+        body { font-family: 'Segoe UI', sans-serif; padding: 20px; background-color: #f4f4f9; }
+        .container { display: flex; gap: 20px; max-width: 1400px; margin: 0 auto; }
+        
+        /* PANELES */
+        .form-panel { flex: 0 0 400px; background: white; padding: 20px; border-radius: 8px; box-shadow: 0 2px 5px rgba(0,0,0,0.1); height: fit-content; position: sticky; top: 20px; z-index: 100; }
+        .list-panel { flex: 1; background: white; padding: 20px; border-radius: 8px; box-shadow: 0 2px 5px rgba(0,0,0,0.1); z-index: 1; }
+
+        h2 { margin-top: 0; color: #007bff; border-bottom: 2px solid #eee; padding-bottom: 10px; }
+        label { display: block; margin-top: 12px; font-weight: bold; color: #555; font-size: 0.9em; }
+        
+        /* INPUTS */
+        input, select { width: 100%; padding: 8px; margin-top: 5px; border: 1px solid #ccc; border-radius: 4px; box-sizing: border-box; font-size: 0.95em; }
+        input:focus, select:focus { border-color: #007bff; outline: none; }
+
+        /* LAYOUT CENTRO DE COSTO */
+        .cc-row { display: flex; gap: 10px; }
+        .cc-col-code { flex: 1; }
+        .cc-col-name { flex: 2; }
+
+        /* BOTONES */
+        button { width: 100%; margin-top: 20px; padding: 10px; background-color: #28a745; color: white; border: none; border-radius: 4px; cursor: pointer; font-weight: bold; transition: background 0.3s; }
+        button:hover { opacity: 0.9; }
+        .btn-edit { background-color: #ffc107; color: #333; padding: 5px 10px; border: 1px solid #e0a800; cursor:pointer; width: auto; margin: 0; }
+        .btn-back { display: inline-block; margin-bottom: 20px; padding: 8px 15px; background: #6c757d; color: white; text-decoration: none; border-radius: 4px; }
+
+        /* TABLA */
+        .search-box { margin-bottom: 15px; }
+        table { width: 100%; border-collapse: collapse; margin-top: 10px; font-size: 0.9em; }
+        th, td { border-bottom: 1px solid #eee; padding: 10px; text-align: left; }
+        th { background-color: #f8f9fa; color: #333; }
+        tr:hover { background-color: #f1f1f1; }
+
+        /* AUTOCOMPLETAR */
+        .autocomplete-container { position: relative; }
+        .autocomplete-items {
+            position: absolute; border: 1px solid #d4d4d4; border-top: none; z-index: 999;
+            top: 100%; left: 0; right: 0; max-height: 200px; overflow-y: auto;
+            background-color: white; box-shadow: 0 4px 6px rgba(0,0,0,0.1);
+        }
+        .autocomplete-item { padding: 10px; cursor: pointer; border-bottom: 1px solid #eee; font-size: 0.9em; }
+        .autocomplete-item:hover { background-color: #e9e9e9; }
+        .autocomplete-item strong { color: #007bff; }
+        
+        .tag-perfil { background: #e2e6ea; color: #495057; padding: 2px 6px; border-radius: 4px; font-size: 0.85em; display: inline-block; }
+    </style>
+</head>
+<body>
+    <a href="/" class="btn-back">← Volver al Monitor</a>
+
+    <div class="container">
+        
+        <div class="form-panel">
+            <h2 id="formTitle">✏️ Editar / Crear Usuario</h2>
+            <form action="/usuarios/crear" method="POST" id="userForm">
+                
+                <label>ID Usuario (ZK):</label>
+                <div class="autocomplete-container">
+                    <input type="number" name="zk_id" id="input_zk_id" required placeholder="Escribe ID..." autocomplete="off">
+                    <div id="list_zk_id" class="autocomplete-items"></div>
+                </div>
+                
+                <label>Nombre Completo:</label>
+                <div class="autocomplete-container">
+                    <input type="text" name="nombre_completo" id="input_nombre_completo" required placeholder="Escribe Nombre..." autocomplete="off">
+                    <div id="list_nombre_completo" class="autocomplete-items"></div>
+                </div>
+                
+                <label style="margin-top: 15px; color:#007bff;">🛡️ Perfil de Restricción:</label>
+                <select name="perfil_id" id="input_perfil">
+                    <option value="">-- Sin Restricciones --</option>
+                    <% if(typeof perfiles !== 'undefined') { %>
+                        <% perfiles.forEach(p => { %>
+                            <option value="<%= p.id %>"><%= p.nombre %></option>
+                        <% }) %>
+                    <% } %>
+                </select>
+
+                <label style="margin-top: 15px; border-top: 1px dashed #ccc; padding-top: 10px;">Centro de Costo / Área:</label>
+                <input type="hidden" name="centro_costo_id" id="hidden_cc_id">
+
+                <div class="cc-row">
+                    <div class="cc-col-code">
+                        <label style="margin-top:0; font-size:0.8em; color:#888;">Por Código</label>
+                        <div class="autocomplete-container">
+                            <input type="text" id="input_cc_codigo" placeholder="Cód..." autocomplete="off">
+                            <div id="list_cc_codigo" class="autocomplete-items"></div>
+                        </div>
+                    </div>
+                    <div class="cc-col-name">
+                        <label style="margin-top:0; font-size:0.8em; color:#888;">Por Nombre</label>
+                        <div class="autocomplete-container">
+                            <input type="text" id="input_cc_nombre" placeholder="Nombre Área..." autocomplete="off">
+                            <div id="list_cc_nombre" class="autocomplete-items"></div>
+                        </div>
+                    </div>
+                </div>
+                
+                <button type="submit" id="btnSubmit">💾 Guardar Cambios</button>
+                <button type="button" onclick="limpiarFormulario()" style="background:#6c757d; margin-top:10px;">❌ Limpiar</button>
+            </form>
+        </div>
+
+        <div class="list-panel">
+            <h2>📋 Listado de Personal</h2>
+            <div class="search-box">
+                <input type="text" id="buscador" class="search-input" placeholder="🔍 Filtrar lista por nombre o ID..." onkeyup="filtrarTabla()">
+            </div>
+
+            <table id="tablaUsuarios">
+                <thead>
+                    <tr>
+                        <th style="width: 80px;">ID ZK</th>
+                        <th>Nombre Completo</th>
+                        <th>Perfil</th> <th>Centro de Costo</th>
+                        <th style="text-align: center; width: 60px;">Editar</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    <% users.forEach(u => { %>
+                        <tr>
+                            <td><b><%= u.zk_id %></b></td>
+                            <td><%= u.nombre_completo %></td>
+                            <td>
+                                <% 
+                                    // Buscar nombre del perfil para mostrar en tabla
+                                    let perfilNombre = '-';
+                                    if (typeof perfiles !== 'undefined') {
+                                        let pObj = perfiles.find(p => p.id == u.perfil_id);
+                                        if(pObj) perfilNombre = pObj.nombre;
+                                    }
+                                %>
+                                <% if(perfilNombre !== '-') { %>
+                                    <span class="tag-perfil"><%= perfilNombre %></span>
+                                <% } else { %>
+                                    <span style="color:#ccc;">-</span>
+                                <% } %>
+                            </td>
+                            <td>
+                                <% 
+                                    let areaData = { id: '', codigo: '', nombre: '-' };
+                                    let areaObj = areas.find(a => a.id == u.centro_costo_id);
+                                    if(areaObj) areaData = areaObj;
+                                %>
+                                <% if(areaObj) { %>
+                                    <span style="color:#007bff; font-weight:bold;"><%= areaData.codigo %></span> - <%= areaData.nombre %>
+                                <% } else { %>
+                                    <span style="color:#ccc;">-</span>
+                                <% } %>
+                            </td>
+                            <td style="text-align: center;">
+                                <button type="button" class="btn-edit" 
+                                    onclick="cargarDatos(
+                                        '<%= u.zk_id %>', 
+                                        '<%= u.nombre_completo %>', 
+                                        '<%= u.perfil_id || `` %>', 
+                                        '<%= areaData.id %>', 
+                                        '<%= areaData.codigo %>', 
+                                        '<%= areaData.nombre %>'
+                                    )">
+                                    ✏️
+                                </button>
+                            </td>
+                        </tr>
+                    <% }) %>
+                </tbody>
+            </table>
+        </div>
+    </div>
+
+    <script>
+        // DATOS DESDE EL SERVIDOR
+        const areasData = <%- JSON.stringify(areas) %>;
+        const usersData = <%- JSON.stringify(users) %>;
+
+        // ELEMENTOS DOM
+        const inputId = document.getElementById("input_zk_id");
+        const inputName = document.getElementById("input_nombre_completo");
+        const inputPerfil = document.getElementById("input_perfil"); // NUEVO
+        
+        const inputCCCode = document.getElementById("input_cc_codigo");
+        const inputCCName = document.getElementById("input_cc_nombre");
+        const hiddenCCId = document.getElementById("hidden_cc_id");
+
+        // 1. AUTOCOMPLETAR USUARIOS
+        function selectUser(user) {
+            inputId.value = user.zk_id;
+            inputName.value = user.nombre_completo;
+            inputPerfil.value = user.perfil_id || ""; // Cargar perfil
+
+            // Cargar Área
+            const area = areasData.find(a => a.id == user.centro_costo_id);
+            if (area) {
+                hiddenCCId.value = area.id;
+                inputCCCode.value = area.codigo;
+                inputCCName.value = area.nombre;
+            } else {
+                hiddenCCId.value = "";
+                inputCCCode.value = "";
+                inputCCName.value = "";
+            }
+
+            document.getElementById('btnSubmit').innerText = "🔄 Actualizar";
+            document.getElementById('btnSubmit').style.backgroundColor = "#ffc107";
+            document.getElementById('btnSubmit').style.color = "#000";
+            
+            document.getElementById("list_zk_id").innerHTML = '';
+            document.getElementById("list_nombre_completo").innerHTML = '';
+        }
+
+        inputId.addEventListener("input", function() {
+            const val = this.value;
+            const list = document.getElementById("list_zk_id");
+            list.innerHTML = '';
+            if (!val) return;
+            usersData.forEach(user => {
+                if (String(user.zk_id).startsWith(val)) {
+                    const item = document.createElement("div"); item.className = "autocomplete-item";
+                    item.innerHTML = `<strong>${user.zk_id}</strong> - ${user.nombre_completo}`;
+                    item.addEventListener("click", () => selectUser(user));
+                    list.appendChild(item);
+                }
+            });
+        });
+
+        inputName.addEventListener("input", function() {
+            const val = this.value.toUpperCase();
+            const list = document.getElementById("list_nombre_completo");
+            list.innerHTML = '';
+            if (!val) return;
+            usersData.forEach(user => {
+                if (user.nombre_completo.toUpperCase().includes(val)) {
+                    const item = document.createElement("div"); item.className = "autocomplete-item";
+                    const highlighted = user.nombre_completo.replace(new RegExp(val, "gi"), (match) => `<strong>${match}</strong>`);
+                    item.innerHTML = `${highlighted} <small>(${user.zk_id})</small>`;
+                    item.addEventListener("click", () => selectUser(user));
+                    list.appendChild(item);
+                }
+            });
+        });
+
+        // 2. AUTOCOMPLETAR AREAS
+        function setupAreaAutocomplete(inputElement, listElementId, searchField) {
+            const listContainer = document.getElementById(listElementId);
+            inputElement.addEventListener("input", function() {
+                const val = this.value.toUpperCase();
+                listContainer.innerHTML = '';
+                if (!val) { hiddenCCId.value = ""; return; }
+                areasData.forEach(area => {
+                    const textToMatch = area[searchField] || '';
+                    if (textToMatch.toUpperCase().includes(val)) {
+                        const item = document.createElement("div"); item.className = "autocomplete-item";
+                        const highlighted = textToMatch.replace(new RegExp(val, "gi"), (match) => `<strong>${match}</strong>`);
+                        const extraInfo = (searchField === 'codigo') ? area.nombre : area.codigo;
+                        item.innerHTML = `${highlighted} <small style='color:#888'>(${extraInfo})</small>`;
+                        item.addEventListener("click", function() {
+                            hiddenCCId.value = area.id;
+                            inputCCCode.value = area.codigo;
+                            inputCCName.value = area.nombre;
+                            document.getElementById("list_cc_codigo").innerHTML = '';
+                            document.getElementById("list_cc_nombre").innerHTML = '';
+                        });
+                        listContainer.appendChild(item);
+                    }
+                });
+            });
+        }
+        setupAreaAutocomplete(inputCCCode, "list_cc_codigo", "codigo");
+        setupAreaAutocomplete(inputCCName, "list_cc_nombre", "nombre");
+
+        // 3. UTILIDADES
+        document.addEventListener("click", function (e) {
+            if (e.target !== inputId) document.getElementById("list_zk_id").innerHTML = '';
+            if (e.target !== inputName) document.getElementById("list_nombre_completo").innerHTML = '';
+            if (e.target !== inputCCCode) document.getElementById("list_cc_codigo").innerHTML = '';
+            if (e.target !== inputCCName) document.getElementById("list_cc_nombre").innerHTML = '';
+        });
+
+        function filtrarTabla() {
+            var input, filter, table, tr, td, i;
+            input = document.getElementById("buscador");
+            filter = input.value.toUpperCase();
+            table = document.getElementById("tablaUsuarios");
+            tr = table.getElementsByTagName("tr");
+            for (i = 0; i < tr.length; i++) {
+                tdID = tr[i].getElementsByTagName("td")[0];
+                tdNombre = tr[i].getElementsByTagName("td")[1];
+                if (tdID || tdNombre) {
+                    txtID = tdID.textContent || tdID.innerText;
+                    txtNombre = tdNombre.textContent || tdNombre.innerText;
+                    if (txtID.toUpperCase().indexOf(filter) > -1 || txtNombre.toUpperCase().indexOf(filter) > -1) {
+                        tr[i].style.display = "";
+                    } else { tr[i].style.display = "none"; }
+                }       
+            }
+        }
+
+        // Función llamada desde el botón Editar de la tabla
+        function cargarDatos(id, nombre, perfilId, areaId, areaCodigo, areaNombre) {
+            inputId.value = id;
+            inputName.value = nombre;
+            inputPerfil.value = perfilId; // Selecciona el perfil en el dropdown
+            
+            hiddenCCId.value = areaId;
+            inputCCCode.value = (areaCodigo && areaCodigo !== 'undefined') ? areaCodigo : '';
+            inputCCName.value = (areaNombre && areaNombre !== '-') ? areaNombre : '';
+
+            document.querySelector('.form-panel').scrollIntoView({ behavior: 'smooth' });
+            document.getElementById('btnSubmit').innerText = "🔄 Actualizar";
+            document.getElementById('btnSubmit').style.backgroundColor = "#ffc107";
+            document.getElementById('btnSubmit').style.color = "#000";
+        }
+
+        function limpiarFormulario() {
+            document.getElementById('userForm').reset();
+            hiddenCCId.value = "";
+            document.getElementById('btnSubmit').innerText = "💾 Guardar Cambios";
+            document.getElementById('btnSubmit').style.backgroundColor = "#28a745";
+            document.getElementById('btnSubmit').style.color = "#fff";
+        }
+    </script>
+</body>
+</html>

@@ -1,0 +1,157 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <title>Monitor Casino</title>
+    <style>
+        body { font-family: 'Segoe UI', sans-serif; background-color: #f0f2f5; padding: 20px; margin: 0; }
+        .container { max-width: 1400px; margin: 0 auto; background: white; padding: 25px; border-radius: 10px; box-shadow: 0 4px 15px rgba(0,0,0,0.1); }
+        
+        .header-row { display: flex; justify-content: space-between; align-items: center; border-bottom: 3px solid #007bff; padding-bottom: 15px; margin-bottom: 20px; }
+        h1 { margin: 0; color: #2c3e50; }
+        .clock-container { text-align: right; background: #f8f9fa; padding: 5px 15px; border-radius: 8px; border: 1px solid #ddd; }
+        .clock-time { font-size: 1.5em; font-weight: bold; color: #007bff; }
+
+        .dashboard-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 15px; margin-bottom: 25px; }
+        .card { background: #fff; padding: 20px; border-radius: 10px; border-left: 5px solid #007bff; box-shadow: 0 2px 5px rgba(0,0,0,0.08); text-align: center; }
+        .card h3 { margin: 0 0 5px; font-size: 0.9em; color: #666; text-transform: uppercase; }
+        .card .num { font-size: 2.2em; font-weight: bold; color: #333; }
+        .card:nth-child(1) { border-left-color: #28a745; } 
+        .card:nth-child(2) { border-left-color: #17a2b8; } 
+        .card:nth-child(3) { border-left-color: #ffc107; } 
+
+        .toolbar { display: flex; justify-content: space-between; align-items: flex-end; background: #f8f9fa; padding: 15px; border-radius: 8px; margin-bottom: 20px; border: 1px solid #ddd; flex-wrap: wrap; gap: 15px; }
+        .group { display: flex; flex-direction: column; gap: 3px; position: relative; } 
+        label { font-size: 0.85em; font-weight: bold; color: #555; }
+        input, select { padding: 8px; border: 1px solid #ccc; border-radius: 4px; width: 180px; }
+        
+        .btn { padding: 8px 15px; color: white; border-radius: 4px; font-weight: 600; border: none; cursor: pointer; text-decoration: none; display: inline-flex; align-items: center; gap: 5px;}
+        .btn-filter { background: #6c757d; } .btn-excel { background: #217346; } .btn-config { background: #6f42c1; } .btn-users { background: #17a2b8; } .btn-sync { background: #007bff; }
+
+        .table-responsive { width: 100%; overflow-x: auto; }
+        table { width: 100%; border-collapse: collapse; margin-top: 10px; background-color: white; font-size: 0.95em; }
+        th { background-color: #343a40; color: white; padding: 12px; text-align: left; white-space: nowrap; }
+        td { padding: 12px; border-bottom: 1px solid #eee; white-space: nowrap; }
+        tr:nth-child(even) { background-color: #f9f9f9; }
+        
+        .autocomplete-items { position: absolute; border: 1px solid #d4d4d4; border-top: none; z-index: 99; top: 100%; left: 0; right: 0; max-height: 250px; overflow-y: auto; background-color: white; box-shadow: 0 4px 6px rgba(0,0,0,0.1); }
+        .autocomplete-item { padding: 10px; cursor: pointer; border-bottom: 1px solid #eee; font-size: 0.9em; } .autocomplete-item:hover { background-color: #e9e9e9; }
+
+        .vale-tag { background-color: #e7f1ff; color: #0d6efd; padding: 4px 8px; border-radius: 6px; font-weight: bold; font-size: 0.9em; border: 1px solid #b6d4fe; }
+        .badge-in { background-color: #28a745; color: white; padding: 4px 8px; border-radius: 4px; font-size: 0.8em; }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <div class="header-row">
+            <h1>📊 Monitor Casino</h1>
+            <div class="clock-container"><div id="liveClock" class="clock-time">--:--</div><div id="liveDate" style="font-size:0.8em; color:#666;">-</div></div>
+        </div>
+
+        <h3 style="margin-top:0; color:#555; font-size:1.1em;" id="dash-title">Resumen:</h3>
+        <div id="dashboard-container" class="dashboard-grid">
+            <div class="card" style="border-left-color: #ccc;"><h3>Cargando...</h3></div>
+        </div>
+
+        <div class="toolbar">
+            <div style="display:flex; gap:10px; align-items:flex-end; flex-wrap:wrap;">
+                <div class="group"><label>Desde</label><input type="date" id="f_inicio"></div>
+                <div class="group"><label>Hasta</label><input type="date" id="f_fin"></div>
+                <div class="group"><label>Usuario</label><input type="text" id="f_usuario" placeholder="Nombre/ID..." autocomplete="off"><div id="list_usuario" class="autocomplete-items"></div></div>
+                <div class="group"><label>Vale</label><select id="f_vale"><option value="">Todos</option></select></div>
+                <button onclick="cargarDatos()" class="btn btn-filter">🔍 Filtrar</button>
+                <button onclick="descargarExcel()" class="btn btn-excel">📥 Excel</button>
+            </div>
+            <div style="display:flex; gap:5px;">
+                <a href="/vales" class="btn btn-config">🎫 Vales</a>
+                <a href="/sync" class="btn btn-sync">🔄 Sync</a>
+                <a href="/usuarios" class="btn btn-users">👤 Usuarios</a>
+            </div>
+        </div>
+
+        <div class="table-responsive">
+            <table>
+                <thead><tr><th>Fecha Hora</th><th>ID</th><th>Nombre</th><th>Vale / Turno</th><th>Área</th><th>Evento</th></tr></thead>
+                <tbody id="tabla-body"></tbody>
+            </table>
+        </div>
+    </div>
+
+    <script>
+        let globalUsersList = [];
+        // AL CARGAR, ESTABLECEMOS "HOY" COMO FECHA POR DEFECTO
+        const hoy = new Date();
+        const localISO = (d) => { const z = d.getTimezoneOffset() * 60000; return new Date(d.getTime() - z).toISOString().split('T')[0]; };
+        
+        // INICIO: HOY - FIN: HOY
+        document.getElementById('f_inicio').value = localISO(hoy);
+        document.getElementById('f_fin').value = localISO(hoy);
+
+        const inputUser = document.getElementById("f_usuario");
+        const listUser = document.getElementById("list_usuario");
+        inputUser.addEventListener("input", function() {
+            const val = this.value.toUpperCase(); listUser.innerHTML = ''; if (!val) return;
+            globalUsersList.filter(u => String(u.zk_id).startsWith(val) || u.nombre_completo.toUpperCase().includes(val)).slice(0, 10).forEach(u => {
+                const item = document.createElement("div"); item.className = "autocomplete-item";
+                item.innerHTML = `${u.nombre_completo} (${u.zk_id})`;
+                item.addEventListener("click", () => { inputUser.value = u.nombre_completo; listUser.innerHTML = ''; cargarDatos(); });
+                listUser.appendChild(item);
+            });
+        });
+        document.addEventListener("click", e => { if (e.target !== inputUser) listUser.innerHTML = ''; });
+
+        async function cargarDatos() {
+            const i = document.getElementById('f_inicio').value;
+            const f = document.getElementById('f_fin').value;
+            document.getElementById('dash-title').innerText = `Resumen del Periodo (${i} al ${f}):`;
+            const params = new URLSearchParams({ inicio: i, fin: f, usuario: document.getElementById('f_usuario').value, vale_id: document.getElementById('f_vale').value });
+
+            try {
+                const res = await fetch('/api/datos?' + params);
+                const data = await res.json();
+                globalUsersList = data.usersList || [];
+
+                let dashHTML = '';
+                let total = 0;
+                data.stats.forEach(s => total += parseInt(s.cantidad));
+                
+                dashHTML += `<div class="card" style="border-left-color:#333;"><h3>Total Filtrado</h3><div class="num">${total}</div></div>`;
+                data.stats.forEach(s => {
+                    dashHTML += `<div class="card"><h3>${s.nombre_vale}</h3><div class="num">${s.cantidad}</div></div>`;
+                });
+                document.getElementById('dashboard-container').innerHTML = dashHTML || '<div class="card"><h3>Sin Datos</h3><div class="num">0</div></div>';
+
+                let tablaHTML = '';
+                if(data.logs.length === 0) tablaHTML = '<tr><td colspan="6" style="text-align:center; padding:20px;">Sin registros</td></tr>';
+                else data.logs.forEach(l => {
+                    let valeBadge = l.nombre_vale ? `<span class="vale-tag">${l.nombre_vale}</span>` : '<span class="vale-none">-</span>';
+                    let horarioSub = l.horario ? `<br><small style="color:#666">${l.horario}</small>` : '';
+                    let areaStr = l.area_codigo ? `[${l.area_codigo}] ${l.area}` : (l.area || '-');
+                    
+                    tablaHTML += `
+                        <tr>
+                            <td>${l.fecha_hora}</td>
+                            <td><span class="id-text">${l.zk_id}</span></td>
+                            <td>${l.nombre_completo}</td>
+                            <td>${valeBadge} ${horarioSub}</td>
+                            <td>${areaStr}</td>
+                            <td><span class="badge badge-in">Entrada</span></td>
+                        </tr>
+                    `;
+                });
+                document.getElementById('tabla-body').innerHTML = tablaHTML;
+
+                const sv = document.getElementById('f_vale');
+                if (sv.options.length === 1) data.vales.forEach(v => { let o = document.createElement('option'); o.value = v.id; o.innerText = v.nombre; sv.appendChild(o); });
+            } catch (error) { console.error("Error:", error); }
+        }
+
+        function descargarExcel() { window.location.href = '/reporte/descargar?' + new URLSearchParams({ inicio: document.getElementById('f_inicio').value, fin: document.getElementById('f_fin').value, usuario: document.getElementById('f_usuario').value, vale_id: document.getElementById('f_vale').value }); }
+        function actualizarReloj() { const d = new Date(); document.getElementById('liveClock').innerText = d.toLocaleTimeString(); document.getElementById('liveDate').innerText = d.toLocaleDateString(); }
+        
+        cargarDatos();
+        setInterval(cargarDatos, 10000);
+        setInterval(actualizarReloj, 1000);
+    </script>
+</body>
+</html>

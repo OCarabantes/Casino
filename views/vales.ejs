@@ -1,0 +1,79 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <title>Configurar Vales</title>
+    <style>
+        body { font-family: 'Segoe UI', sans-serif; padding: 20px; background:#f4f4f9; }
+        .container { display: flex; gap: 20px; max-width: 1000px; margin: 0 auto; }
+        .panel { background: white; padding: 20px; border-radius: 8px; box-shadow: 0 2px 5px rgba(0,0,0,0.1); }
+        h2 { margin-top: 0; color: #007bff; border-bottom: 2px solid #eee; }
+        input { width: 100%; padding: 8px; margin-top: 5px; margin-bottom: 10px; border: 1px solid #ccc; border-radius: 4px; box-sizing: border-box; }
+        button { width: 100%; padding: 10px; background-color: #28a745; color: white; border: none; border-radius: 4px; cursor: pointer; font-weight: bold; }
+        table { width: 100%; border-collapse: collapse; margin-top: 10px; }
+        th, td { border-bottom: 1px solid #eee; padding: 10px; text-align: left; }
+        th { background: #f8f9fa; }
+        .btn-edit { background: #ffc107; border: 1px solid #ccc; padding: 5px; cursor: pointer; }
+        .btn-del { color: red; text-decoration: none; margin-left: 10px; }
+    </style>
+</head>
+<body>
+    <a href="/" style="text-decoration:none; color:#555;">← Volver al Monitor</a>
+    <div class="container">
+        <div class="panel" style="width: 300px;">
+            <h2>🎫 Nuevo Vale</h2>
+            <form action="/vales/guardar" method="POST">
+                <input type="hidden" name="id" id="input_id">
+                
+                <label>Nombre:</label>
+                <input type="text" name="nombre" id="input_nombre" required placeholder="Ej: Desayuno">
+
+                <label>Inicio:</label>
+                <input type="time" name="hora_inicio" id="input_inicio" required>
+
+                <label>Fin:</label>
+                <input type="time" name="hora_termino" id="input_termino" required>
+
+                <label>Horario/Grupo:</label>
+                <input type="text" name="horario" id="input_horario" placeholder="Ej: Turno A">
+
+                <button type="submit">Guardar</button>
+                <button type="button" onclick="limpiar()" style="background:#6c757d; margin-top:5px;">Limpiar</button>
+            </form>
+        </div>
+
+        <div class="panel" style="flex: 1;">
+            <h2>Listado</h2>
+            <table>
+                <thead>
+                    <tr><th>Nombre</th><th>Inicio</th><th>Fin</th><th>Grupo</th><th>Acción</th></tr>
+                </thead>
+                <tbody>
+                    <% vales.forEach(v => { %>
+                        <tr>
+                            <td><%= v.nombre %></td>
+                            <td><%= v.hora_inicio %></td>
+                            <td><%= v.hora_termino %></td>
+                            <td><%= v.horario %></td>
+                            <td>
+                                <button type="button" class="btn-edit" onclick="editar('<%= v.id %>', '<%= v.nombre %>', '<%= v.hora_inicio %>', '<%= v.hora_termino %>', '<%= v.horario %>')">✏️</button>
+                                <a href="/vales/eliminar/<%= v.id %>" class="btn-del" onclick="return confirm('¿Borrar?')">🗑️</a>
+                            </td>
+                        </tr>
+                    <% }) %>
+                </tbody>
+            </table>
+        </div>
+    </div>
+    <script>
+        function editar(id, nombre, inicio, termino, horario) {
+            document.getElementById('input_id').value = id;
+            document.getElementById('input_nombre').value = nombre;
+            document.getElementById('input_inicio').value = inicio;
+            document.getElementById('input_termino').value = termino;
+            document.getElementById('input_horario').value = horario;
+        }
+        function limpiar() { document.querySelector('form').reset(); document.getElementById('input_id').value = ''; }
+    </script>
+</body>
+</html>
