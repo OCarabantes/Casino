@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import { Link, useLocation } from 'react-router-dom';
 import { 
   FiMenu, FiX, FiMonitor, FiSettings, FiLogOut, 
-  FiFileText, FiChevronDown, FiChevronRight, FiUsers, FiLayers , FiActivity
+  FiFileText, FiChevronDown, FiChevronRight, FiUsers, FiLayers, FiActivity, FiShield, FiVolume2
 } from 'react-icons/fi';
 import { useAuth } from '../context/AuthContext';
 import logoKarmac from '../assets/logo.png';
@@ -59,10 +59,22 @@ const Layout = ({ children }) => {
             {openModule === 'mantenimiento' && (
               <div className="ml-4 mt-1 border-l-2 border-gray-100 pl-2 space-y-1">
                 <Link to="/usuarios" onClick={closeSidebar} className={`block px-3 py-2 text-sm rounded-md ${isActive('/usuarios') ? 'text-karmac-red font-bold bg-red-50' : 'text-gray-600 hover:text-karmac-red'}`}>
-                  <span className="flex items-center"><FiUsers className="mr-2"/> Usuarios</span>
+                  <span className="flex items-center"><FiUsers className="mr-2"/> Empleados</span>
                 </Link>
                 <Link to="/vales" onClick={closeSidebar} className={`block px-3 py-2 text-sm rounded-md ${isActive('/vales') ? 'text-karmac-red font-bold bg-red-50' : 'text-gray-600 hover:text-karmac-red'}`}>
                   <span className="flex items-center"><FiLayers className="mr-2"/> Tipos de Vale</span>
+                </Link>
+                {/* SOLICITADO: Módulo de Roles y Permisos Horarios */}
+                <Link to="/perfiles" onClick={closeSidebar} className={`block px-3 py-2 text-sm rounded-md ${isActive('/perfiles') ? 'text-karmac-red font-bold bg-red-50' : 'text-gray-600 hover:text-karmac-red'}`}>
+                  <span className="flex items-center"><FiShield className="mr-2"/> Roles de Casino</span>
+                </Link>
+                {/* SOLICITADO: CRUD de Usuarios Sistema (App Dashboard) */}
+                <Link to="/usuarios-sistema" onClick={closeSidebar} className={`block px-3 py-2 text-sm rounded-md ${isActive('/usuarios-sistema') ? 'text-karmac-red font-bold bg-red-50' : 'text-gray-600 hover:text-karmac-red'}`}>
+                  <span className="flex items-center"><FiShield className="mr-2"/> Cuentas Sistema</span>
+                </Link>
+                {/* NUEVO: Configuración de Audio de Pantalla en Vivo */}
+                <Link to="/configuracion-audio" onClick={closeSidebar} className={`block px-3 py-2 text-sm rounded-md ${isActive('/configuracion-audio') ? 'text-karmac-red font-bold bg-red-50' : 'text-gray-600 hover:text-karmac-red'}`}>
+                  <span className="flex items-center"><FiVolume2 className="mr-2"/> Audio en Vivo</span>
                 </Link>
               </div>
             )}
@@ -98,6 +110,9 @@ const Layout = ({ children }) => {
                 {/* AQUI ESTABA EL ERROR: Ahora usa la función closeSidebar correctamente */}
                 <Link to="/reportes" onClick={closeSidebar} className={`block px-3 py-2 text-sm rounded-md ${isActive('/reportes') ? 'text-karmac-red font-bold bg-red-50' : 'text-gray-600 hover:text-karmac-red'}`}>
                   Reporte General
+                </Link>
+                <Link to="/configuracion-correo" onClick={closeSidebar} className={`block px-3 py-2 text-sm rounded-md ${isActive('/configuracion-correo') ? 'text-karmac-red font-bold bg-red-50' : 'text-gray-600 hover:text-karmac-red'}`}>
+                  Configuración de Envío
                 </Link>
               </div>
             )}

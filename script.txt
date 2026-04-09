@@ -1,0 +1,42 @@
+CREATE DATABASE IF NOT EXISTS zk_casino;
+USE zk_casino;
+
+-- 1. Tabla Centros de Costo
+CREATE TABLE centros_costo (
+    id INT AUTO_INCREMENT PRIMARY KEY,
+    nombre VARCHAR(100) NOT NULL
+);
+
+-- 2. Tabla Definición de Eventos (Mapeo de códigos ZK)
+-- ZKTeco usa: 0=Entrada, 1=Salida, 2=Salida Descanso, 3=Entrada Descanso, etc.
+CREATE TABLE tipos_evento (
+    id INT PRIMARY KEY, -- Usaremos el ID nativo del ZK (0, 1, 4, 5)
+    nombre VARCHAR(50) NOT NULL
+);
+
+-- Insertamos los eventos estándar de ZKTeco
+INSERT INTO tipos_evento (id, nombre) VALUES 
+(0, 'Entrada'), (1, 'Salida'), (2, 'Salida Descanso'), 
+(3, 'Entrada Descanso'), (4, 'Horas Extra Entrada'), (5, 'Horas Extra Salida');
+
+-- 3. Tabla Usuarios (Enriquecida)
+CREATE TABLE usuarios (
+    zk_id INT PRIMARY KEY, -- Este es el ID que está en el reloj (User ID)
+    nombres VARCHAR(100),
+    apellido1 VARCHAR(100),
+    apellido2 VARCHAR(100),
+    fecha_nacimiento DATE,
+    centro_costo_id INT,
+    FOREIGN KEY (centro_costo_id) REFERENCES centros_costo(id)
+);
+
+-- 4. Tabla Reportes / Historial de Fichajes
+CREATE TABLE asistencias (
+    id INT AUTO_INCREMENT PRIMARY KEY,
+    zk_usuario_id INT,
+    fecha_hora DATETIME NOT NULL,
+    tipo_evento_id INT,
+    FOREIGN KEY (zk_usuario_id) REFERENCES usuarios(zk_id),
+    -- Usamos LEFT JOIN en la vista, pero aquí referenciamos si existe
+    UNIQUE KEY unique_fichaje (zk_usuario_id, fecha_hora) -- Evita duplicados al sincronizar
+);

@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
-import { FiActivity, FiCheckCircle, FiArrowLeft, FiUsers } from 'react-icons/fi';
-import { Link } from 'react-router-dom';
+import { FiActivity, FiCheckCircle, FiArrowLeft, FiUsers, FiMaximize2, FiMinimize2 } from 'react-icons/fi';
+import { Link, useLocation } from 'react-router-dom';
 import logoKarmac from '../assets/logo.png';
 
 const MonitorVivo = () => {
@@ -10,8 +10,66 @@ const MonitorVivo = () => {
   
   const [valeActualNombre, setValeActualNombre] = useState('General');
   const [conteoActual, setConteoActual] = useState(0);
+  const [audioConfig, setAudioConfig] = useState({ url: '', volumen: 0.5 });
+  const [sonidoHabilitado, setSonidoHabilitado] = useState(false);
+  const [isFullscreen, setIsFullscreen] = useState(false);
+  const location = useLocation();
+  const isPublico = location.pathname === '/publico';
+
+  const toggleFullscreen = () => {
+    const docEl = document.documentElement;
+    const requestFs = docEl.requestFullscreen || docEl.webkitRequestFullscreen || docEl.mozRequestFullScreen || docEl.msRequestFullscreen;
+    const exitFs = document.exitFullscreen || document.webkitExitFullscreen || document.mozCancelFullScreen || document.msExitFullscreen;
+
+    if (!document.fullscreenElement && !document.webkitFullscreenElement && !document.mozFullScreenElement && !document.msFullscreenElement) {
+      if (requestFs) {
+        requestFs.call(docEl).catch((err) => {
+          console.error(`Error attempting to enable full-screen mode: ${err.message}`);
+        });
+      }
+      setIsFullscreen(true);
+    } else {
+      if (exitFs) {
+        exitFs.call(document);
+      }
+      setIsFullscreen(false);
+    }
+  };
+
+  // Escuchar cambios de fullscreen (por si el usuario presiona ESC)
+  useEffect(() => {
+    const handleFullscreenChange = () => {
+      const isFs = !!(document.fullscreenElement || document.webkitFullscreenElement || document.mozFullScreenElement || document.msFullscreenElement);
+      setIsFullscreen(isFs);
+    };
+    document.addEventListener('fullscreenchange', handleFullscreenChange);
+    document.addEventListener('webkitfullscreenchange', handleFullscreenChange);
+    document.addEventListener('mozfullscreenchange', handleFullscreenChange);
+    document.addEventListener('MSFullscreenChange', handleFullscreenChange);
+    
+    return () => {
+      document.removeEventListener('fullscreenchange', handleFullscreenChange);
+      document.removeEventListener('webkitfullscreenchange', handleFullscreenChange);
+      document.removeEventListener('mozfullscreenchange', handleFullscreenChange);
+      document.removeEventListener('MSFullscreenChange', handleFullscreenChange);
+    };
+  }, []);
 
   const API_URL = `http://${window.location.hostname}:3000`;
+
+  // Cargar configuración de audio
+  const fetchAudioConfig = async () => {
+      try {
+          const response = await fetch(`${API_URL}/api/config`);
+          const data = await response.json();
+          if (data.audioFilename) {
+              setAudioConfig({
+                  url: `${API_URL}/public/audio/${data.audioFilename}?t=${Date.now()}`,
+                  volumen: data.volumenAudio !== undefined ? data.volumenAudio / 100 : 0.5
+              });
+          }
+      } catch (e) { console.error("Error cargando config audio", e); }
+  };
 
   const fetchData = async () => {
     try {
@@ -49,26 +107,102 @@ const MonitorVivo = () => {
   };
 
   useEffect(() => {
-    fetchData();
+    fetchData(); // Carga inicial
+    fetchAudioConfig(); // Cargar audio inicial
+    const sse = new EventSource(`${API_URL}/api/events`);
+    
+    sse.onmessage = (event) => {
+        try {
+            const msg = JSON.parse(event.data);
+            if (msg.type === 'NUEVA_MARCACION') {
+                const nuevo = msg.data;
+                setHistorial(prev => [nuevo, ...prev].slice(0, 6));
+                setUltimoMarcaje(nuevo);
+                
+                // --- NUEVO SISTEMA DE AUDIO CUSTOM ---
+                fetchConfigAndPlay();
+
+                fetchData(); // Refrescar totales/counters estadísticos
+            }
+        } catch(e) {}
+    };
+
+    // Helper para obtener config fresca y reproducir (por si cambiaron volumen vía otra pestaña)
+    const fetchConfigAndPlay = async () => {
+       try {
+          const res = await fetch(`${API_URL}/api/config`);
+          const data = await res.json();
+          if (data.audioFilename) {
+              const audio = new Audio(`${API_URL}/public/audio/${data.audioFilename}?t=${Date.now()}`);
+              audio.volume = data.volumenAudio !== undefined ? data.volumenAudio / 100 : 0.5;
+              audio.play().catch(e => console.log("Navegador bloquea autoplay", e));
+          } else {
+             // Fallback al robot si no hay audio
+             const synth = window.speechSynthesis;
+             const ut = new SpeechSynthesisUtterance("Acceso correcto");
+             ut.lang = "es-ES";
+             synth.speak(ut);
+          }
+       } catch (e) {
+           console.error("Fallo audio:", e);
+       }
+    };
+
     const timerClock = setInterval(() => setHoraActual(new Date()), 1000);
-    const timerData = setInterval(fetchData, 2000); 
-    return () => { clearInterval(timerClock); clearInterval(timerData); };
+    return () => { 
+        clearInterval(timerClock); 
+        sse.close();
+    };
   }, []);
 
   return (
     // CAMBIO: overflow-y-auto en móvil, overflow-hidden en lg (escritorio)
-    <div className="min-h-screen bg-gray-50 text-gray-800 flex flex-col p-2 md:p-6 overflow-y-auto lg:overflow-hidden font-sans">
+    <div className="min-h-screen bg-gray-50 text-gray-800 flex flex-col p-2 md:p-6 overflow-y-auto lg:overflow-hidden font-sans relative">
       
+      {!sonidoHabilitado && (
+        <div className="fixed inset-0 bg-black/80 z-[9999] flex items-center justify-center backdrop-blur-sm">
+            <button 
+              onClick={() => {
+                  setSonidoHabilitado(true);
+                  // Activar pantalla completa al iniciar (compatibilidad extendida)
+                  const docEl = document.documentElement;
+                  const requestFs = docEl.requestFullscreen || docEl.webkitRequestFullscreen || docEl.mozRequestFullScreen || docEl.msRequestFullscreen;
+                  if (requestFs && !document.fullscreenElement && !document.webkitFullscreenElement && !document.mozFullScreenElement && !document.msFullscreenElement) {
+                    requestFs.call(docEl).catch(e => console.log("Fullscreen bloqueado", e));
+                  }
+                  // Truco para desbloquear el AudioContext del navegador con una interacción del propio usuario
+                  const silence = new Audio();
+                  silence.play().catch(e=>{});
+              }} 
+              className="bg-white text-karmac-red border-4 border-karmac-red font-black text-xl md:text-3xl px-8 py-6 rounded-3xl shadow-[0_0_50px_rgba(215,25,32,0.4)] flex flex-col items-center gap-4 hover:scale-105 transition-all text-center"
+           >
+              <div className="bg-red-50 p-4 rounded-full mb-2">
+                 <svg width="64" height="64" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon><path d="M15.54 8.46a5 5 0 0 1 0 7.07"></path><path d="M19.07 4.93a10 10 0 0 1 0 14.14"></path></svg>
+              </div>
+              INICIAR MONITOR EN<br/>PANTALLA COMPLETA
+           </button>
+        </div>
+      )}
+
       {/* HEADER */}
       {/* CAMBIO: Flex wrap y ajustes de tamaño de texto para móviles */}
       <div className="flex flex-col sm:flex-row justify-between items-center mb-4 pb-4 gap-2 sm:gap-0">
         <div className="flex items-center gap-4 w-full sm:w-auto justify-center sm:justify-start">
-          <Link to="/" className="bg-white shadow-sm hover:bg-gray-100 p-2 rounded-full transition-colors text-gray-600 hover:text-karmac-red border border-gray-200">
-             <FiArrowLeft size={20} className="md:w-6 md:h-6" />
-          </Link>
+          {!isPublico && (
+            <Link to="/" className="bg-white shadow-sm hover:bg-gray-100 p-2 rounded-full transition-colors text-gray-600 hover:text-karmac-red border border-gray-200">
+               <FiArrowLeft size={20} className="md:w-6 md:h-6" />
+            </Link>
+          )}
           <h1 className="text-xl md:text-3xl font-bold text-karmac-red flex items-center gap-2 text-center">
             Monitor Casino
           </h1>
+          <button 
+            onClick={toggleFullscreen}
+            className="bg-white shadow-sm hover:bg-gray-100 p-2 rounded-full transition-colors text-gray-500 hover:text-karmac-red border border-gray-200 ml-2"
+            title={isFullscreen ? "Salir de pantalla completa" : "Pantalla completa"}
+          >
+            {isFullscreen ? <FiMinimize2 size={18} /> : <FiMaximize2 size={18} />}
+          </button>
         </div>
         <div className="text-center sm:text-right w-full sm:w-auto bg-white sm:bg-transparent p-2 sm:p-0 rounded-lg shadow-sm sm:shadow-none">
           <div className="text-2xl md:text-4xl font-mono font-bold text-gray-800 tracking-wider">
@@ -124,6 +258,11 @@ const MonitorVivo = () => {
                          <div className="text-red-100 text-lg md:text-xl font-medium uppercase tracking-widest mt-1 opacity-90">
                             {ultimoMarcaje.nombre_vale || 'General'}
                          </div>
+                         {ultimoMarcaje.fecha_hora && (
+                            <div className="text-red-200 text-sm md:text-base font-bold mt-1 opacity-80">
+                               {ultimoMarcaje.fecha_hora.split(' ')[1]}
+                            </div>
+                         )}
                     </div>
                 ) : (
                     <div className="text-xl md:text-2xl text-white/50 animate-pulse py-4">Esperando marcaje...</div>

@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { FiDownload, FiSearch, FiRefreshCw, FiFilter, FiCalendar } from 'react-icons/fi';
+import { FiDownload, FiSearch, FiRefreshCw, FiFilter, FiCalendar, FiMail } from 'react-icons/fi';
 
 const ReporteGeneral = () => {
   const [logs, setLogs] = useState([]);
@@ -80,6 +80,24 @@ const ReporteGeneral = () => {
                 <div className="sm:w-48"><label className="text-xs font-bold text-gray-500 uppercase flex items-center gap-1 mb-1"><FiFilter/> Tipo Vale</label><select value={filtroVale} onChange={e => setFiltroVale(e.target.value)} className="input-style w-full"><option value="">Todos</option>{valesList.map(v => <option key={v.id} value={v.id}>{v.nombre}</option>)}</select></div>
             </div>
             <button onClick={descargarExcel} className="btn-primary bg-green-600 hover:bg-green-700 h-[38px] w-full xl:w-auto"><FiDownload className="mr-2" /> Exportar</button>
+            <button 
+                onClick={async () => {
+                if (!window.confirm(`¿Enviar reporte de prueba por correo para el día ${rango.inicio}?`)) return;
+                try {
+                    const res = await fetch(`${API_URL}/api/reporte/enviar-prueba`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ fecha: rango.inicio, vale_id: filtroVale })
+                    });
+                    if (res.ok) alert("✅ Reporte enviado correctamente");
+                    else { const err = await res.json(); alert("⚠️ Error: " + err.error); }
+                } catch (e) { alert("❌ Error de conexión"); }
+                }}
+                className="btn-primary bg-indigo-600 hover:bg-indigo-700 h-[38px] w-full xl:w-auto"
+                title="Enviar reporte de la fecha 'Desde' por correo"
+            >
+                <FiMail className="mr-2" /> Enviar por Email
+            </button>
         </div>
       </div>
 
@@ -87,14 +105,15 @@ const ReporteGeneral = () => {
         <div className="p-3 bg-gray-50 border-b border-gray-200 flex justify-between items-center"><span className="text-xs font-bold text-gray-500 uppercase">Registros encontrados: {filteredLogs.length}</span></div>
         <div className="overflow-x-auto">
           <table className="min-w-full divide-y divide-gray-200">
-            <thead className="bg-gray-800 text-white"><tr>{['Fecha Hora', 'ID', 'Nombre Completo', 'Vale / Turno', 'Área', 'Evento'].map(h => (<th key={h} className="px-6 py-3 text-left text-xs font-bold uppercase tracking-wider">{h}</th>))}</tr></thead>
+            <thead className="bg-gray-800 text-white"><tr>{['Fecha Hora', 'ID', 'RUT', 'Nombre Completo', 'Vale / Turno', 'Área', 'Evento'].map(h => (<th key={h} className="px-6 py-3 text-left text-xs font-bold uppercase tracking-wider">{h}</th>))}</tr></thead>
             <tbody className="bg-white divide-y divide-gray-200">
-              {loading ? <tr><td colSpan="6" className="p-10 text-center text-gray-500">Cargando...</td></tr> : 
-               filteredLogs.length === 0 ? <tr><td colSpan="6" className="p-10 text-center text-gray-500 italic">No hay resultados.</td></tr> :
+              {loading ? <tr><td colSpan="7" className="p-10 text-center text-gray-500">Cargando...</td></tr> : 
+               filteredLogs.length === 0 ? <tr><td colSpan="7" className="p-10 text-center text-gray-500 italic">No hay resultados.</td></tr> :
                filteredLogs.map((log) => (
                   <tr key={log.id} className="hover:bg-red-50 transition-colors">
                     <td className="px-6 py-3 text-sm text-gray-600 font-mono whitespace-nowrap">{log.fecha_hora}</td>
                     <td className="px-6 py-3 text-sm font-bold text-gray-800">{log.zk_id}</td>
+                    <td className="px-6 py-3 text-sm text-gray-600 font-medium">{log.rut || '-'}</td>
                     <td className="px-6 py-3 text-sm text-gray-800 font-medium">{log.nombre_completo}</td>
                     <td className="px-6 py-3">{log.nombre_vale ? <span className="bg-blue-50 text-blue-700 px-2 py-1 rounded text-xs font-bold border border-blue-200">{log.nombre_vale}</span> : <span className="text-gray-300 text-xs">-</span>}</td>
                     <td className="px-6 py-3 text-sm text-gray-500 font-mono text-xs">{log.area_codigo ? `[${log.area_codigo}] ` : ''}{log.area || '-'}</td>
