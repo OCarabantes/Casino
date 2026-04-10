@@ -1,0 +1,141 @@
+# ============================================================
+# docker-compose.yml — ZK Dashboard + PostgreSQL + Nginx
+# Producción: 192.168.10.25
+# ============================================================
+
+services:
+
+  # ── Reverse Proxy Nginx ───────────────────────────────────
+  nginx:
+    image: nginx:1.27-alpine
+    container_name: zk_nginx
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./nginx/nginx.conf:/etc/nginx/conf.d/default.conf:ro
+      - ./nginx/proxy_params:/etc/nginx/proxy_params:ro
+      - ./nginx/ssl:/etc/nginx/ssl:ro
+    depends_on:
+      app:
+        condition: service_healthy
+    networks:
+      - zk_net
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost/api/config || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+    deploy:
+      resources:
+        limits:
+          cpus: "0.25"
+          memory: 64M
+    security_opt:
+      - no-new-privileges:true
+
+  # ── Base de Datos PostgreSQL ──────────────────────────────
+  postgres:
+    image: postgres:16-alpine
+    container_name: zk_postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: "${DB_USER:-zk_admin}"
+      POSTGRES_PASSWORD: "${DB_PASSWORD:?ERROR: DB_PASSWORD requerido}"
+      POSTGRES_DB: "${DB_NAME:-zk_casino}"
+      PGDATA: "/var/lib/postgresql/data/pgdata"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./zk_casino_postgres.sql:/docker-entrypoint-initdb.d/01_schema.sql:ro
+    expose:
+      - "5432"
+    networks:
+      - zk_net
+    deploy:
+      resources:
+        limits:
+          cpus: "0.50"
+          memory: 512M
+        reservations:
+          cpus: "0.10"
+          memory: 128M
+    security_opt:
+      - no-new-privileges:true
+    read_only: true
+    tmpfs:
+      - /tmp
+      - /run/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${DB_USER:-zk_admin} -d ${DB_NAME:-zk_casino}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+
+  # ── Aplicación Node.js ────────────────────────────────────
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: zk_app
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      NODE_ENV: "production"
+      PORT: "${APP_PORT:-3000}"
+      DB_HOST: "postgres"
+      DB_USER: "${DB_USER:-zk_admin}"
+      DB_PASSWORD: "${DB_PASSWORD:?ERROR: DB_PASSWORD requerido}"
+      DB_NAME: "${DB_NAME:-zk_casino}"
+      DB_PORT: "5432"
+      ZK_IP: "${ZK_IP:-192.168.10.24}"
+      ZK_PORT: "${ZK_PORT:-4370}"
+      SESSION_SECRET: "${SESSION_SECRET:?ERROR: SESSION_SECRET requerido}"
+      ALLOWED_ORIGINS: "${ALLOWED_ORIGINS:-http://192.168.10.25}"
+    volumes:
+      - ./config.json:/app/config.json
+      - app_audio:/app/public/audio
+    expose:
+      - "${APP_PORT:-3000}"
+    networks:
+      - zk_net
+    extra_hosts:
+      - "host-gateway:host-gateway"
+    deploy:
+      resources:
+        limits:
+          cpus: "0.75"
+          memory: 256M
+        reservations:
+          cpus: "0.10"
+          memory: 64M
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - SETUID
+      - SETGID
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:${APP_PORT:-3000}/api/config || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+
+volumes:
+  postgres_data:
+    name: zk_postgres_data
+  app_audio:
+    name: zk_app_audio
+
+networks:
+  zk_net:
+    name: zk_network
+    driver: bridge
+    internal: false

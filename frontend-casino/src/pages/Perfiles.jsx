@@ -13,7 +13,7 @@ const Perfiles = () => {
   const [isReglaModalOpen, setIsReglaModalOpen] = useState(false);
   const [nuevaRegla, setNuevaRegla] = useState({ nombre_rango: '', hora_inicio: '', hora_fin: '' });
 
-  const API_URL = `http://${window.location.hostname}:3000`;
+  const API_URL = window.location.origin;
 
   const fetchPerfiles = async () => {
     try {

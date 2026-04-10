@@ -8,7 +8,7 @@ const ConfiguracionAudio = () => {
   const [mensaje, setMensaje] = useState({ texto: '', tipo: '' });
   const [isSaving, setIsSaving] = useState(false);
 
-  const API_URL = `http://${window.location.hostname}:3000`;
+  const API_URL = window.location.origin;
 
   const fetchConfig = async () => {
     try {

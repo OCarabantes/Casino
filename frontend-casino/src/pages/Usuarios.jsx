@@ -23,7 +23,7 @@ const Usuarios = () => {
 
   const areaRef = useRef(null);
   const cargoRef = useRef(null);
-  const API_URL = `http://${window.location.hostname}:3000`;
+  const API_URL = window.location.origin;
 
   const fetchData = async () => {
     setLoading(true);

@@ -14,7 +14,7 @@ const ConfiguracionCorreo = () => {
   const [saving, setSaving] = useState(false);
   const [mensaje, setMensaje] = useState({ tipo: '', texto: '' });
 
-  const API_URL = `http://${window.location.hostname}:3000`;
+  const API_URL = window.location.origin;
 
   useEffect(() => {
     fetchConfig();

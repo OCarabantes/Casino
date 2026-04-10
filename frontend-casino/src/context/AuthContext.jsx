@@ -4,7 +4,7 @@ const AuthContext = createContext();
 
 // TRUCO: Detecta automáticamente la IP del servidor
 const SERVER_IP = window.location.hostname; 
-const API_URL = `http://${SERVER_IP}:3000`;
+const API_URL = window.location.origin;
 
 export const AuthProvider = ({ children }) => {
   const [user, setUser] = useState(null);

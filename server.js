@@ -2,7 +2,7 @@ const express = require('express');
 const cors = require('cors');
 const session = require('express-session');
 const ZKLib = require('node-zklib');
-const mysql = require('mysql2/promise');
+const { Pool } = require('pg');
 const excel = require('exceljs');
 const fs = require('fs');
 const path = require('path');
@@ -14,19 +14,29 @@ const port = 3000;
 
 // --- CONFIGURACIÓN BASE DE DATOS (Optimizada con Pool) ---
 // El Pool mantiene conexiones abiertas y las reutiliza, evitando caídas por exceso de tráfico
-const pool = mysql.createPool({ 
-    host: 'localhost', 
-    user: 'root', 
-    password: 'admin', 
-    database: 'zk_casino',
-    dateStrings: true, 
-    timezone: '-03:00',
-    waitForConnections: true,
-    connectionLimit: 10,
-    queueLimit: 0
+const pool = new Pool({
+    host:     process.env.DB_HOST     || 'postgres',
+    user:     process.env.DB_USER     || 'zk_admin',
+    password: process.env.DB_PASSWORD || '',
+    database: process.env.DB_NAME     || 'zk_casino',
+    port:     parseInt(process.env.DB_PORT || '5432'),
+    max: 10,
+    idleTimeoutMillis: 30000,
+    connectionTimeoutMillis: 5000,
 });
 
-const zkConfig = { ip: '192.168.10.24', port: 4370, timeout: 10000, inport: 5200 };
+// ── Helper pg: ejecutar query con parámetros posicionales ──────
+// Convierte sintaxis mysql2 a pg y normaliza el resultado
+async function dbQuery(sql, params = []) {
+    // Reemplazar ? por $1, $2... para pg
+    let i = 0;
+    const pgSql = sql.replace(/\?/g, () => `$${++i}`);
+    const result = await pool.query(pgSql, params);
+    return result.rows;
+}
+
+
+const zkConfig = { ip: process.env.ZK_IP || '192.168.10.24', port: parseInt(process.env.ZK_PORT || '4370'), timeout: 10000, inport: 5200 };
 const CONFIG_FILE = path.join(__dirname, 'config.json');
 
 // --- SERVER SENT EVENTS (SSE) PARA TIEMPO REAL ---
@@ -63,7 +73,7 @@ app.use(express.urlencoded({ extended: true }));
 app.use('/public', express.static(path.join(__dirname, 'public')));
 
 app.use(session({
-    secret: 'karmac_secret_key_99',
+    secret: process.env.SESSION_SECRET || 'karmac_secret_key_99',
     resave: false,
     saveUninitialized: false,
     cookie: { maxAge: 1800000 } // 30 min
@@ -109,7 +119,7 @@ async function autoSync() {
             const users = await zk.getUsers();
             if (users && users.data) {
                 // Pre-cargar nombres actuales de la base de datos
-                const [dbUsers] = await pool.execute('SELECT zk_id, nombre_completo FROM usuarios');
+                const dbUsers = await dbQuery('SELECT zk_id, nombre_completo FROM usuarios');
                 const nameMap = new Map(dbUsers.map(u => [u.zk_id, u.nombre_completo]));
 
                 for (const u of users.data) {
@@ -126,10 +136,9 @@ async function autoSync() {
                         finalName = currentDbName;
                     }
 
-                    await pool.execute(
-                        `INSERT INTO usuarios (zk_id, uid, nombre_completo, perfil_id) VALUES (?, ?, ?, 1) 
-                         ON DUPLICATE KEY UPDATE uid = VALUES(uid), nombre_completo = ?`, 
-                        [userId, uid, finalName, finalName]
+                    await dbQuery(
+                        `INSERT INTO usuarios (zk_id, uid, nombre_completo, perfil_id) VALUES ($1, $2, $3, 1) ON CONFLICT (zk_id) DO UPDATE SET uid = EXCLUDED.uid, nombre_completo = EXCLUDED.nombre_completo`, 
+                        [userId, uid, finalName]
                     );
                 }
             }
@@ -140,8 +149,8 @@ async function autoSync() {
 
         // --- OPTIMIZACIÓN ANTILAG ---
         // Pre-cargar log de la base de datos de los ultimos 7 dias para evitar consultas SQL por cada uno de los 50.000 logs historicos del ZK
-        const [asistRecientes] = await pool.execute(`SELECT zk_usuario_id, fecha_hora FROM asistencias WHERE fecha_hora >= DATE_SUB(NOW(), INTERVAL 7 DAY)`);
-        const asistSet = new Set(asistRecientes.map(a => `${a.zk_usuario_id}_${a.fecha_hora}`));
+        const asistRecientes = await dbQuery(`SELECT zk_usuario_id, fecha_hora FROM asistencias WHERE fecha_hora >= NOW() - INTERVAL '7 days'`);
+        const asistSet = new Set(asistRecientes.map(a => { const fh = typeof a.fecha_hora === 'string' ? a.fecha_hora : a.fecha_hora.toISOString().replace('T',' ').substring(0,19); return `${a.zk_usuario_id}_${fh}`; }));
         
         const hace7Dias = new Date();
         hace7Dias.setDate(hace7Dias.getDate() - 7);
@@ -165,18 +174,18 @@ async function autoSync() {
 
                 const action = (log.action !== undefined) ? log.action : 0; 
                 let permitir = true;
-                const [rows] = await pool.execute(`SELECT perfil_id, nombre_completo, rut, activo FROM usuarios WHERE zk_id = ?`, [userId]);
+                const rows = await dbQuery(`SELECT perfil_id, nombre_completo, rut, activo FROM usuarios WHERE zk_id = ?`, [userId]);
                 const perfilId = (rows.length > 0) ? rows[0].perfil_id : 1;
                 const userData = rows.length > 0 ? rows[0] : { nombre_completo: `Empleado ${userId}`, rut: null, activo: 1 };
 
                 if (userData.activo === 0) continue; // Ignorar marcaciones de usuarios inactivados
 
-                const [vales] = await pool.execute(`SELECT * FROM vale_tipo WHERE ? BETWEEN hora_inicio AND hora_termino`, [horaStr]);
+                const vales = await dbQuery(`SELECT * FROM vale_tipo WHERE ? BETWEEN hora_inicio AND hora_termino`, [horaStr]);
                 if (vales.length > 0) {
                     const vale = vales[0];
                     
                     // Consultar si el ususario tiene un límite perzonalizado
-                    const [limites] = await pool.execute(
+                    const limites = await dbQuery(
                         `SELECT cantidad FROM usuario_limites_diarios WHERE zk_usuario_id = ? AND vale_tipo_id = ?`,
                         [userId, vale.id]
                     );
@@ -190,22 +199,22 @@ async function autoSync() {
                     }
 
                     if (limitePermitido < 9999) {
-                        const [conteo] = await pool.execute(
-                            `SELECT COUNT(*) as cnt FROM asistencias 
-                             WHERE zk_usuario_id = ? AND DATE(fecha_hora) = ? 
-                             AND TIME(fecha_hora) BETWEEN ? AND ?`,
+                        const conteo = await dbQuery(
+                            `SELECT COUNT(*) FROM asistencias 
+                             WHERE zk_usuario_id = ? AND fecha_hora::date = ? 
+                             AND fecha_hora::time BETWEEN ? AND ?`,
                             [userId, fechaStr, vale.hora_inicio, vale.hora_termino]
                         );
-                        if (conteo[0].cnt >= limitePermitido) permitir = false;
+                        if (parseInt(conteo[0].count) >= limitePermitido) permitir = false;
                     }
                 }
 
                 if (permitir) {
-                    const [res] = await pool.execute(
-                        `INSERT IGNORE INTO asistencias (zk_usuario_id, fecha_hora, tipo_evento_id) VALUES (?, ?, ?)`,
+                    const asistResult = await pool.query(
+                        `INSERT INTO asistencias (zk_usuario_id, fecha_hora, tipo_evento_id) VALUES ($1, $2, $3) ON CONFLICT (zk_usuario_id, fecha_hora) DO NOTHING`,
                         [userId, fechaSQL, action]
                     );
-                    if (res.affectedRows > 0) {
+                    if (asistResult.rowCount > 0) {
                         nuevos++;
                         
                         // Emitir evento por SSE a todos los Frontends conectados
@@ -215,7 +224,7 @@ async function autoSync() {
                                 zk_id: userId,
                                 nombre_completo: userData.nombre_completo,
                                 rut: userData.rut,
-                                fecha_hora: fechaSQL
+                                fecha_hora: fechaSQL.toString()
                             }
                         });
                     }
@@ -298,12 +307,12 @@ app.post('/api/config/audio', upload.single('audio'), (req, res) => {
 app.post('/api/login', async (req, res) => {
     const { usuario, password } = req.body;
     try {
-        const [rows] = await pool.execute('SELECT * FROM usuarios_sistema WHERE usuario = ? AND password = ?', [usuario, password]);
+        const rows = await dbQuery('SELECT * FROM usuarios_sistema WHERE usuario = ? AND password = ?', [usuario, password]);
         if (rows.length > 0) {
             const user = rows[0];
-            const [log] = await pool.execute('INSERT INTO login_logs (usuario_id, usuario_nombre, ip_address) VALUES (?, ?, ?)', [user.id, user.nombre, req.ip]);
+            const logRows = await dbQuery('INSERT INTO login_logs (usuario_id, usuario_nombre, ip_address) VALUES ($1, $2, $3) RETURNING id', [user.id, user.nombre, req.ip]);
             req.session.user = user;
-            res.json({ success: true, user, logId: log.insertId });
+            res.json({ success: true, user, logId: logRows[0] ? logRows[0].id : null });
         } else {
             res.status(401).json({ success: false, message: "Credenciales incorrectas" });
         }
@@ -313,7 +322,7 @@ app.post('/api/login', async (req, res) => {
 app.post('/api/logout', async (req, res) => {
     req.session.destroy();
     if (req.body.logId) {
-        try { await pool.execute('UPDATE login_logs SET fecha_fin = NOW() WHERE id = ?', [req.body.logId]); } catch(e){}
+        try { await dbQuery('UPDATE login_logs SET fecha_fin = NOW() WHERE id = ?', [req.body.logId]); } catch(e){}
     }
     res.json({ success: true });
 });
@@ -335,31 +344,31 @@ app.get('/api/dashboard', async (req, res) => {
         if (usuario) { where += ` AND (u.nombre_completo LIKE ? OR u.zk_id LIKE ? OR u.rut LIKE ?)`; p.push(`%${usuario}%`, `%${usuario}%`, `%${usuario}%`); }
         if (vale_id) { where += ` AND v.id = ?`; p.push(vale_id); }
 
-        const [stats] = await pool.execute(`
-            SELECT COALESCE(v.nombre, 'Sin Clasificar') as title, COUNT(DISTINCT a.id) as value 
+        const stats = await dbQuery(`
+            SELECT COALESCE(v.nombre, 'Sin Clasificar') as title, COUNT(DISTINCT a.id)::int as value 
             FROM asistencias a 
             LEFT JOIN usuarios u ON a.zk_usuario_id = u.zk_id 
-            LEFT JOIN vale_tipo v ON TIME(a.fecha_hora) BETWEEN v.hora_inicio AND v.hora_termino 
+            LEFT JOIN vale_tipo v ON a.fecha_hora::time BETWEEN v.hora_inicio AND v.hora_termino 
             ${where} GROUP BY v.nombre`, p);
         
-        const [logs] = await pool.execute(`
-            SELECT DISTINCT a.id, a.fecha_hora, u.zk_id, u.nombre_completo, u.rut, c.nombre as area, c.codigo as area_codigo, 
+        const logs = await dbQuery(`
+            SELECT DISTINCT TO_CHAR(a.fecha_hora, 'YYYY-MM-DD HH24:MI:SS') as fecha_hora_sort, a.id, TO_CHAR(a.fecha_hora, 'YYYY-MM-DD HH24:MI:SS') as fecha_hora, u.zk_id, u.nombre_completo, u.rut, c.nombre as area, c.codigo as area_codigo, 
                    v.nombre as nombre_vale, t.nombre as horario, a.tipo_evento_id 
             FROM asistencias a 
             LEFT JOIN usuarios u ON a.zk_usuario_id = u.zk_id 
             LEFT JOIN centros_costo c ON u.centro_costo_id = c.id 
-            LEFT JOIN vale_tipo v ON TIME(a.fecha_hora) BETWEEN v.hora_inicio AND v.hora_termino 
+            LEFT JOIN vale_tipo v ON a.fecha_hora::time BETWEEN v.hora_inicio AND v.hora_termino 
             LEFT JOIN turnos t ON v.turno_id = t.id
-            ${where} ORDER BY a.fecha_hora DESC`, p);
+            ${where} ORDER BY fecha_hora_sort DESC`, p);
         
-        const [vales] = await pool.execute('SELECT * FROM vale_tipo ORDER BY nombre ASC');
+        const vales = await dbQuery('SELECT * FROM vale_tipo ORDER BY nombre ASC');
         res.json({ stats, logs, vales });
     } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
 app.get('/api/usuarios', async (req, res) => {
     try {
-        const [users] = await pool.execute(`
+        const users = await dbQuery(`
             SELECT u.zk_id, u.nombre_completo, u.rut, u.perfil_id, u.cargo_id, u.centro_costo_id, u.cargo, u.activo,
                    c.id as area_id, c.codigo as area_codigo, c.nombre as area_nombre, 
                    COALESCE(cg.nombre, u.cargo) as cargo_nombre 
@@ -368,10 +377,10 @@ app.get('/api/usuarios', async (req, res) => {
             LEFT JOIN cargos cg ON u.cargo_id = cg.id 
             ORDER BY u.activo DESC, u.nombre_completo ASC
         `);
-        const [areas] = await pool.execute('SELECT * FROM centros_costo ORDER BY codigo ASC');
-        const [perfiles] = await pool.execute('SELECT * FROM perfiles ORDER BY id ASC');
-        const [cargos] = await pool.execute('SELECT * FROM cargos ORDER BY nombre ASC');
-        const [vales] = await pool.execute('SELECT id, nombre FROM vale_tipo ORDER BY hora_inicio ASC');
+        const areas = await dbQuery('SELECT * FROM centros_costo ORDER BY codigo ASC');
+        const perfiles = await dbQuery('SELECT * FROM perfiles ORDER BY id ASC');
+        const cargos = await dbQuery('SELECT * FROM cargos ORDER BY nombre ASC');
+        const vales = await dbQuery('SELECT id, nombre FROM vale_tipo ORDER BY hora_inicio ASC');
         res.json({ users, areas, perfiles, cargos, vales });
     } catch (e) { res.status(500).json({ error: e.message }); }
 });
@@ -384,10 +393,9 @@ app.post('/api/usuarios', async (req, res) => {
     if (activo === undefined) activo = 1;
 
     try {
-        await pool.execute(
-            `INSERT INTO usuarios (zk_id, nombre_completo, rut, perfil_id, centro_costo_id, cargo_id, cargo, activo) VALUES (?,?,?,?,?,?,?,?) 
-             ON DUPLICATE KEY UPDATE nombre_completo=?, rut=?, perfil_id=?, centro_costo_id=?, cargo_id=?, cargo=?, activo=?`, 
-            [zk_id, nombre_completo, rut, perfil_id, centro_costo_id, cargo_id, cargo, activo, nombre_completo, rut, perfil_id, centro_costo_id, cargo_id, cargo, activo]
+        await dbQuery(
+            `INSERT INTO usuarios (zk_id, nombre_completo, rut, perfil_id, centro_costo_id, cargo_id, cargo, activo) VALUES (?,?,?,?,?,?,?,?) ON CONFLICT (zk_id) DO UPDATE SET nombre_completo=EXCLUDED.nombre_completo, rut=EXCLUDED.rut, perfil_id=EXCLUDED.perfil_id, centro_costo_id=EXCLUDED.centro_costo_id, cargo_id=EXCLUDED.cargo_id, cargo=EXCLUDED.cargo, activo=EXCLUDED.activo`, 
+            [zk_id, nombre_completo, rut, perfil_id, centro_costo_id, cargo_id, cargo, activo]
         );
         res.json({ success: true });
     } catch(e) { res.status(500).json({ error: e.message }); }
@@ -411,14 +419,14 @@ app.post('/api/zk/editar', async (req, res) => {
 
     try {
         // 0. Buscar el uid interno en la base de datos
-        const [userRows] = await pool.execute('SELECT uid FROM usuarios WHERE zk_id = ?', [zk_id]);
+        const userRows = await dbQuery('SELECT uid FROM usuarios WHERE zk_id = ?', [zk_id]);
         let internal_uid = (userRows.length > 0 && userRows[0].uid) ? userRows[0].uid : null;
 
         // 1. Guardar en Base de Datos (Actualizar todo incluyendo el nombre y estado)
-        await pool.execute(
+        await dbQuery(
             `INSERT INTO usuarios (zk_id, nombre_completo, rut, perfil_id, centro_costo_id, cargo_id, cargo, activo) VALUES (?,?,?,?,?,?,?,?)
              ON DUPLICATE KEY UPDATE nombre_completo=?, rut=?, perfil_id=?, centro_costo_id=?, cargo_id=?, cargo=?, activo=?`,
-            [zk_id, nombre_completo, rut, perfil_id, centro_costo_id, cargo_id, cargo, activo, nombre_completo, rut, perfil_id, centro_costo_id, cargo_id, cargo, activo]
+            [zk_id, nombre_completo, rut, perfil_id, centro_costo_id, cargo_id, cargo, activo]
         );
 
         // 2. Intentar actualizar en el Reloj ZKTeco (Sincronización inversa de NOMBRE solamente)
@@ -438,7 +446,7 @@ app.post('/api/zk/editar', async (req, res) => {
                 const found = users.data.find(u => u.userId == zk_id);
                 if (found) {
                     internal_uid = found.uid;
-                    await pool.execute('UPDATE usuarios SET uid = ? WHERE zk_id = ?', [internal_uid, zk_id]);
+                    await dbQuery('UPDATE usuarios SET uid = ? WHERE zk_id = ?', [internal_uid, zk_id]);
                 }
              } catch(e) { console.warn("No se pudo obtener el UID del reloj:", e.message); }
         }
@@ -499,7 +507,7 @@ app.delete('/api/zk/usuarios/:id', async (req, res) => {
 
     try {
         // 1. Verificar credenciales del administrador (Nivel de seguridad adicional)
-        const [adminRows] = await pool.execute(
+        const adminRows = await dbQuery(
             'SELECT * FROM usuarios_sistema WHERE usuario = ? AND password = ?', 
             [adminUser, adminPassword]
         );
@@ -508,7 +516,7 @@ app.delete('/api/zk/usuarios/:id', async (req, res) => {
         }
 
         // 2. Obtener UID interno para borrar del reloj
-        const [userRows] = await pool.execute('SELECT uid, nombre_completo FROM usuarios WHERE zk_id = ?', [id]);
+        const userRows = await dbQuery('SELECT uid, nombre_completo FROM usuarios WHERE zk_id = ?', [id]);
         if (userRows.length === 0) {
             return res.status(404).json({ error: "Usuario no encontrado en la base de datos." });
         }
@@ -543,7 +551,7 @@ app.delete('/api/zk/usuarios/:id', async (req, res) => {
         }
 
         // 4. DESACTIVAR de la base de datos (antes DELETE)
-        await pool.execute('UPDATE usuarios SET activo = 0 WHERE zk_id=?', [id]);
+        await dbQuery('UPDATE usuarios SET activo = 0 WHERE zk_id=?', [id]);
         
         res.json({ 
             success: true, 
@@ -557,8 +565,8 @@ app.delete('/api/zk/usuarios/:id', async (req, res) => {
 app.post('/api/zk/usuarios/:id/activar', async (req, res) => {
     const { id } = req.params;
     try {
-        const [rows] = await pool.execute('UPDATE usuarios SET activo = 1 WHERE zk_id = ?', [id]);
-        if (rows.affectedRows > 0) {
+        const pgRes = await pool.query('UPDATE usuarios SET activo = 1 WHERE zk_id = $1', [id]);
+        if (pgRes.rowCount > 0) {
             res.json({ success: true, message: "Usuario reactivado correctamente." });
         } else {
             res.status(404).json({ error: "Usuario no encontrado." });
@@ -568,7 +576,7 @@ app.post('/api/zk/usuarios/:id/activar', async (req, res) => {
 
 app.get('/api/usuarios/:id/limites', async (req, res) => {
     try {
-        const [rows] = await pool.execute('SELECT vale_tipo_id, cantidad FROM usuario_limites_diarios WHERE zk_usuario_id = ?', [req.params.id]);
+        const rows = await dbQuery('SELECT vale_tipo_id, cantidad FROM usuario_limites_diarios WHERE zk_usuario_id = ?', [req.params.id]);
         res.json(rows);
     } catch(e) { res.status(500).json({error:e.message}); }
 });
@@ -577,11 +585,11 @@ app.post('/api/usuarios/:id/limites', async (req, res) => {
     const { id } = req.params;
     const { limites } = req.body; // Array: [{vale_tipo_id: 1, cantidad: 2}, ...]
     try {
-        await pool.execute('DELETE FROM usuario_limites_diarios WHERE zk_usuario_id = ?', [id]);
+        await dbQuery('DELETE FROM usuario_limites_diarios WHERE zk_usuario_id = ?', [id]);
         if (limites && Array.isArray(limites)) {
             for (let l of limites) {
                 if (l.cantidad !== null && l.cantidad !== undefined) {
-                    await pool.execute('INSERT INTO usuario_limites_diarios (zk_usuario_id, vale_tipo_id, cantidad) VALUES (?,?,?)', [id, l.vale_tipo_id, l.cantidad]);
+                    await dbQuery('INSERT INTO usuario_limites_diarios (zk_usuario_id, vale_tipo_id, cantidad) VALUES (?,?,?)', [id, l.vale_tipo_id, l.cantidad]);
                 }
             }
         }
@@ -591,8 +599,8 @@ app.post('/api/usuarios/:id/limites', async (req, res) => {
 
 app.get('/api/vales', async (req, res) => {
     try {
-        const [vales] = await pool.execute(`SELECT v.*, t.nombre as turno_nombre FROM vale_tipo v LEFT JOIN turnos t ON v.turno_id = t.id ORDER BY v.hora_inicio`);
-        const [turnos] = await pool.execute('SELECT * FROM turnos ORDER BY nombre');
+        const vales = await dbQuery(`SELECT v.*, t.nombre as turno_nombre FROM vale_tipo v LEFT JOIN turnos t ON v.turno_id = t.id ORDER BY v.hora_inicio`);
+        const turnos = await dbQuery('SELECT * FROM turnos ORDER BY nombre');
         res.json({ vales, turnos });
     } catch(e) { res.status(500).json({error:e.message}); }
 });
@@ -602,9 +610,9 @@ app.post('/api/vales', async (req, res) => {
     const tid = turno_id || null;
     try {
         if(id) {
-            await pool.execute('UPDATE vale_tipo SET nombre=?, hora_inicio=?, hora_termino=?, turno_id=? WHERE id=?', [nombre, hora_inicio, hora_termino, tid, id]);
+            await dbQuery('UPDATE vale_tipo SET nombre=?, hora_inicio=?, hora_termino=?, turno_id=? WHERE id=?', [nombre, hora_inicio, hora_termino, tid, id]);
         } else {
-            await pool.execute('INSERT INTO vale_tipo (nombre, hora_inicio, hora_termino, turno_id) VALUES (?,?,?,?)', [nombre, hora_inicio, hora_termino, tid]);
+            await dbQuery('INSERT INTO vale_tipo (nombre, hora_inicio, hora_termino, turno_id) VALUES (?,?,?,?)', [nombre, hora_inicio, hora_termino, tid]);
         }
         res.json({ success: true });
     } catch(e) { res.status(500).json({error:e.message}); }
@@ -612,7 +620,7 @@ app.post('/api/vales', async (req, res) => {
 
 app.delete('/api/vales/:id', async (req, res) => {
     try {
-        await pool.execute('DELETE FROM vale_tipo WHERE id=?', [req.params.id]);
+        await dbQuery('DELETE FROM vale_tipo WHERE id=?', [req.params.id]);
         res.json({ success: true });
     } catch(e) { res.status(500).json({error:e.message}); }
 });
@@ -620,7 +628,7 @@ app.delete('/api/vales/:id', async (req, res) => {
 // --- CONFIGURACIÓN DE CORREO ---
 app.get('/api/config/correo', async (req, res) => {
     try {
-        const [rows] = await pool.execute('SELECT host, port, user, destinatarios, activo FROM config_correo LIMIT 1');
+        const rows = await dbQuery('SELECT host, port, "user", destinatarios, activo FROM config_correo LIMIT 1');
         res.json(rows[0] || { host: 'smtp.gmail.com', port: 465, user: '', destinatarios: '', activo: 1 });
     } catch(e) { res.status(500).json({error:e.message}); }
 });
@@ -628,15 +636,15 @@ app.get('/api/config/correo', async (req, res) => {
 app.post('/api/config/correo', async (req, res) => {
     const { host, port, user, pass, destinatarios, activo } = req.body;
     try {
-        const [rows] = await pool.execute('SELECT id FROM config_correo LIMIT 1');
+        const rows = await dbQuery('SELECT id FROM config_correo LIMIT 1');
         if (rows.length > 0) {
-            let sql = 'UPDATE config_correo SET host=?, port=?, user=?, destinatarios=?, activo=?';
+            let sql = 'UPDATE config_correo SET host=?, port=?, "user"=?, destinatarios=?, activo=?';
             const params = [host, port, user, destinatarios, activo];
             if (pass) { sql += ', pass=?'; params.push(pass); }
             sql += ' WHERE id=?'; params.push(rows[0].id);
-            await pool.execute(sql, params);
+            await dbQuery(sql, params);
         } else {
-            await pool.execute('INSERT INTO config_correo (host, port, user, pass, destinatarios, activo) VALUES (?,?,?,?,?,?)', 
+            await dbQuery('INSERT INTO config_correo (host, port, "user", pass, destinatarios, activo) VALUES (?,?,?,?,?,?)', 
             [host, port, user, pass || '', destinatarios, activo]);
         }
         res.json({ success: true });
@@ -645,13 +653,13 @@ app.post('/api/config/correo', async (req, res) => {
 const generateVoucherExcel = async (inicio, fin, usuario, vale_id) => {
     let sql = `
         SELECT DISTINCT u.zk_id, u.nombre_completo, u.rut, c.nombre as area, c.codigo as area_codigo, 
-               cg.nombre as cargo, a.fecha_hora, COALESCE(v.nombre, 'Sin Vale') as vale, t.nombre as turno, 
+               cg.nombre as cargo, TO_CHAR(a.fecha_hora, 'YYYY-MM-DD HH24:MI:SS') as fecha_hora, COALESCE(v.nombre, 'Sin Vale') as vale, t.nombre as turno, 
                CASE WHEN u.perfil_id=2 THEN 'Admin' ELSE 'General' END as perfil
         FROM asistencias a
         LEFT JOIN usuarios u ON a.zk_usuario_id = u.zk_id
         LEFT JOIN centros_costo c ON u.centro_costo_id = c.id
         LEFT JOIN cargos cg ON u.cargo_id = cg.id
-        LEFT JOIN vale_tipo v ON TIME(a.fecha_hora) BETWEEN v.hora_inicio AND v.hora_termino
+        LEFT JOIN vale_tipo v ON a.fecha_hora::time BETWEEN v.hora_inicio AND v.hora_termino
         LEFT JOIN turnos t ON v.turno_id = t.id
         WHERE a.fecha_hora >= ? AND a.fecha_hora <= ?
     `;
@@ -660,7 +668,7 @@ const generateVoucherExcel = async (inicio, fin, usuario, vale_id) => {
     if (vale_id && vale_id !== 'null') { sql += " AND v.id = ?"; params.push(vale_id); }
     sql += " ORDER BY a.fecha_hora ASC";
 
-    const [rows] = await pool.execute(sql, params);
+    const rows = await dbQuery(sql, params);
 
     const workbook = new excel.Workbook(); 
     const sheet = workbook.addWorksheet('Reporte');
@@ -687,7 +695,7 @@ const generateVoucherExcel = async (inicio, fin, usuario, vale_id) => {
     ];
 
     rows.forEach(r => {
-        const pt = r.fecha_hora.split(' ');
+        const fh = typeof r.fecha_hora === 'string' ? r.fecha_hora : r.fecha_hora.toISOString().replace('T',' ').substring(0,19); const pt = fh.split(' ');
         sheet.addRow({ 
             id: r.zk_id, rut: r.rut || '-', n: r.nombre_completo, c: r.cargo||'-', 
             f: pt[0], h: pt[1], 
@@ -711,16 +719,16 @@ app.get('/reporte/descargar', async (req, res) => {
 
 const sendReportByEmail = async (fecha, vale_id = null) => {
     try {
-        const [config] = await pool.execute('SELECT * FROM config_correo WHERE activo = 1 LIMIT 1');
+        const config = await dbQuery('SELECT * FROM config_correo WHERE activo = 1 LIMIT 1');
         if (!config || config.length === 0) return { success: false, error: 'Correo no configurado o inactivo' };
         
         const c = config[0];
         const transporter = nodemailer.createTransport({
             host: c.host, port: c.port, secure: c.port === 465,
-            auth: { user: c.user, pass: c.pass }
+            auth: { user: c["user"] || c.user, pass: c.pass }
         });
 
-        const [valeRows] = await pool.execute('SELECT nombre FROM vale_tipo WHERE id = ?', [vale_id]);
+        const valeRows = await dbQuery('SELECT nombre FROM vale_tipo WHERE id = ?', [vale_id]);
         const nombreVale = valeRows.length > 0 ? valeRows[0].nombre : 'General';
 
         const workbook = await generateVoucherExcel(fecha, fecha, null, vale_id);
@@ -764,9 +772,9 @@ setInterval(async () => {
         // Buscamos vales que terminaron hace exactamente 5 minutos (o según configuración)
         // Por simplicidad, buscamos los que coincidan con la hora actual en un mapeo o similar
         // El usuario mencionó 16:05 para Almuerzo (que termina a las 16:00)
-        const [vales] = await pool.execute('SELECT id, nombre, hora_termino FROM vale_tipo');
+        const vales = await dbQuery('SELECT id, nombre, hora_termino FROM vale_tipo');
         for (const v of vales) {
-            const [h, m] = v.hora_termino.split(':');
+            const horaTermStr = typeof v.hora_termino === 'string' ? v.hora_termino : String(v.hora_termino); const [h, m] = horaTermStr.split(':');
             const endMins = parseInt(h) * 60 + parseInt(m);
             if (currentMinutes === endMins + 5) {
                 console.log(`🕒 Automatización: Enviando reporte de ${v.nombre}...`);
@@ -793,21 +801,25 @@ app.get('/api/reporte/data', async (req, res) => {
         if (usuario) { where += ` AND (u.nombre_completo LIKE ? OR u.zk_id LIKE ? OR u.rut LIKE ?)`; p.push(`%${usuario}%`, `%${usuario}%`, `%${usuario}%`); }
         if (vale_id && vale_id !== 'null') { where += ` AND v.id = ?`; p.push(vale_id); }
 
-        const [logs] = await pool.execute(`
-            SELECT DISTINCT a.id, a.fecha_hora, u.zk_id, u.nombre_completo, u.rut, c.nombre as area, c.codigo as area_codigo, 
+        const logs = await dbQuery(`
+            SELECT DISTINCT TO_CHAR(a.fecha_hora, 'YYYY-MM-DD HH24:MI:SS') as fecha_hora_sort, a.id, TO_CHAR(a.fecha_hora, 'YYYY-MM-DD HH24:MI:SS') as fecha_hora, u.zk_id, u.nombre_completo, u.rut, c.nombre as area, c.codigo as area_codigo, 
                    v.nombre as nombre_vale, t.nombre as horario, a.tipo_evento_id 
             FROM asistencias a 
             LEFT JOIN usuarios u ON a.zk_usuario_id = u.zk_id 
             LEFT JOIN centros_costo c ON u.centro_costo_id = c.id 
-            LEFT JOIN vale_tipo v ON TIME(a.fecha_hora) BETWEEN v.hora_inicio AND v.hora_termino 
+            LEFT JOIN vale_tipo v ON a.fecha_hora::time BETWEEN v.hora_inicio AND v.hora_termino 
             LEFT JOIN turnos t ON v.turno_id = t.id
-            ${where} ORDER BY a.fecha_hora DESC`, p);
+            ${where} ORDER BY fecha_hora_sort DESC`, p);
         
-        const [vales] = await pool.execute('SELECT * FROM vale_tipo ORDER BY nombre ASC');
+        const vales = await dbQuery('SELECT * FROM vale_tipo ORDER BY nombre ASC');
         res.json({ logs, vales });
     } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
 app.get('/sync', (req, res) => { sincronizando=false; autoSync(); res.json({ success: true }); });
+
+// Servir frontend React
+app.use(express.static(path.join(__dirname, 'frontend-casino/dist')));
+app.get('/{*path}', (req, res) => res.sendFile(path.join(__dirname, 'frontend-casino/dist/index.html')));
 
 app.listen(port, () => console.log(`\n=== SERVER LISTO: http://localhost:${port} ===\n`));
