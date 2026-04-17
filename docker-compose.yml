@@ -50,7 +50,7 @@ services:
       - ./zk_casino_postgres.sql:/docker-entrypoint-initdb.d/01_schema.sql:ro
     # CAMBIO: Se cambió 'expose' por 'ports' para permitir acceso externo
     ports:
-      - "5432:5432"
+      - "127.0.0.1:5432:5432"
     networks:
       - zk_net
     deploy:
@@ -81,8 +81,6 @@ services:
       dockerfile: Dockerfile
     container_name: zk_app
     restart: unless-stopped
-    ports:
-      - 3000:3000
     depends_on:
       postgres:
         condition: service_healthy
