@@ -21,6 +21,7 @@ services:
         condition: service_healthy
     networks:
       - zk_net
+      - appcalidad_erp_network
     healthcheck:
       test: ["CMD-SHELL", "pgrep nginx || exit 1"]
       interval: 30s
@@ -139,3 +140,5 @@ networks:
     name: zk_network
     driver: bridge
     internal: false
+  appcalidad_erp_network:
+    external: true
