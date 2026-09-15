@@ -66,10 +66,10 @@ body {
 }
 
 .cards-container {
-  width: min(860px, calc(100% - 32px));
+  width: min(1280px, calc(100% - 32px));
   flex: 1;
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 24px;
   align-content: center;
   padding: 38px 0;

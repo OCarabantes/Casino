@@ -103,10 +103,149 @@ process.on('uncaughtException', (e) => {
 let sincronizando = false;
 let horaSincronizada = false;
 let syncCycles = 0;
+let realtimeZk = null;
+let realtimeConnecting = false;
+let realtimeReconnectTimer = null;
+let realtimeProcessQueue = Promise.resolve();
 
-async function autoSync() {
+const FALLBACK_SYNC_INTERVAL_MS = 10 * 60 * 1000;
+const FAST_FALLBACK_SYNC_INTERVAL_MS = parseInt(process.env.FAST_FALLBACK_SYNC_INTERVAL_MS || '3000');
+const RECENT_SYNC_LOOKBACK_HOURS = parseInt(process.env.RECENT_SYNC_LOOKBACK_HOURS || '12');
+const REALTIME_STALE_MS = parseInt(process.env.REALTIME_STALE_MS || '5000');
+const REALTIME_RECONNECT_MS = 5000;
+let lastRealtimeConnectedAt = 0;
+let lastRealtimeEventAt = 0;
+
+const toFechaParts = (value) => {
+    const d = value instanceof Date ? value : new Date(value);
+    if (Number.isNaN(d.getTime())) return null;
+
+    const fmt = (n) => String(n).padStart(2, '0');
+    const fechaStr = `${d.getFullYear()}-${fmt(d.getMonth() + 1)}-${fmt(d.getDate())}`;
+    const horaStr = `${fmt(d.getHours())}:${fmt(d.getMinutes())}:${fmt(d.getSeconds())}`;
+    return { d, fechaStr, horaStr, fechaSQL: `${fechaStr} ${horaStr}` };
+};
+
+async function processAttendanceLog(log, options = {}) {
+    const recordTime = log.recordTime || log.attTime;
+    const rawUserId = (log.deviceUserId !== undefined) ? log.deviceUserId : (log.userId !== undefined ? log.userId : log.uid);
+    const userId = rawUserId !== undefined && rawUserId !== null ? String(rawUserId).trim() : '';
+    if (!recordTime || !userId) return false;
+
+    const parts = toFechaParts(recordTime);
+    if (!parts) return false;
+    const { d, fechaStr, horaStr, fechaSQL } = parts;
+
+    if (options.minDate && d < options.minDate) return false;
+
+    const action = (log.action !== undefined) ? log.action : 0;
+    let permitir = true;
+
+    const rows = await dbQuery(
+        `SELECT perfil_id, nombre_completo, rut, activo FROM usuarios WHERE zk_id = $1`,
+        [userId]
+    );
+    const perfilId = (rows.length > 0) ? rows[0].perfil_id : 1;
+    const userData = rows.length > 0 ? rows[0] : { nombre_completo: `Empleado ${userId}`, rut: null, activo: 1 };
+
+    if (userData.activo === 0) return false;
+
+    const vales = await dbQuery(
+        `SELECT * FROM vale_tipo WHERE $1::time BETWEEN hora_inicio AND hora_termino`,
+        [horaStr]
+    );
+    const vale = vales.length > 0 ? vales[0] : null;
+
+    if (vale) {
+        const limites = await dbQuery(
+            `SELECT cantidad FROM usuario_limites_diarios WHERE zk_usuario_id = $1 AND vale_tipo_id = $2`,
+            [userId, vale.id]
+        );
+
+        let limitePermitido = 9999;
+        if (limites.length > 0) {
+            limitePermitido = limites[0].cantidad;
+        } else {
+            limitePermitido = (perfilId === 1) ? 1 : 9999;
+        }
+
+        if (limitePermitido < 9999) {
+            const conteo = await dbQuery(
+                `SELECT COUNT(*) as cnt FROM asistencias
+                 WHERE zk_usuario_id = $1 AND DATE(fecha_hora) = $2::date
+                 AND fecha_hora::time BETWEEN $3::time AND $4::time`,
+                [userId, fechaStr, vale.hora_inicio, vale.hora_termino]
+            );
+            if (parseInt(conteo[0].cnt) >= limitePermitido) permitir = false;
+        }
+    }
+
+    if (!permitir) return false;
+
+    const res = await pool.query(
+        `INSERT INTO asistencias (zk_usuario_id, fecha_hora, tipo_evento_id)
+         VALUES ($1, $2, $3)
+         ON CONFLICT (zk_usuario_id, fecha_hora) DO NOTHING
+         RETURNING id`,
+        [userId, fechaSQL, action]
+    );
+
+    if (res.rowCount === 0) return false;
+
+    if (options.notify !== false) {
+        notifyClients({
+            type: 'NUEVA_MARCACION',
+            data: {
+                id: res.rows[0].id,
+                zk_id: userId,
+                nombre_completo: userData.nombre_completo,
+                rut: userData.rut,
+                fecha_hora: fechaSQL,
+                nombre_vale: vale ? vale.nombre : 'General'
+            }
+        });
+    }
+
+    return true;
+}
+
+async function syncUsersFromDevice(zk) {
+    const users = await zk.getUsers();
+    if (!users || !users.data) return;
+
+    const dbUsers = await dbQuery('SELECT zk_id, nombre_completo FROM usuarios');
+    const nameMap = new Map(dbUsers.map(u => [u.zk_id, u.nombre_completo]));
+
+    for (const u of users.data) {
+        const uid = u.uid;
+        const userId = u.userId;
+        const deviceName = (u.name && u.name.trim() !== '') ? u.name : `Empleado ${userId}`;
+
+        let finalName = deviceName;
+        const currentDbName = nameMap.get(Number(userId));
+        if (currentDbName && !currentDbName.startsWith('Empleado ')) {
+            finalName = currentDbName;
+        }
+
+        await pool.query(
+            `INSERT INTO usuarios (zk_id, uid, nombre_completo, perfil_id)
+             VALUES ($1, $2, $3, 1)
+             ON CONFLICT (zk_id) DO UPDATE SET uid = EXCLUDED.uid, nombre_completo = $3`,
+            [userId, uid, finalName]
+        );
+    }
+}
+
+async function autoSync(options = {}) {
     if (sincronizando) return;
     sincronizando = true;
+
+    const {
+        notifyNew = false,
+        recentOnly = false,
+        syncUsers = false,
+        label = 'AUTO-RESPALDO'
+    } = options;
 
     let zk = new ZKLib(zkConfig.ip, zkConfig.port, 10000, 4000);
     try {
@@ -119,138 +258,38 @@ async function autoSync() {
         if (!horaSincronizada) {
             try {
                 await zk.setTime(new Date());
-                console.log("🕒 [ZK] Hora sincronizada.");
+                console.log('🕒 [ZK] Hora sincronizada.');
                 horaSincronizada = true;
             } catch (e) {}
         }
 
-        if (syncCycles % 10 === 0) {
-            const users = await zk.getUsers();
-            if (users && users.data) {
-                const dbUsers = await dbQuery('SELECT zk_id, nombre_completo FROM usuarios');
-                const nameMap = new Map(dbUsers.map(u => [u.zk_id, u.nombre_completo]));
-
-                for (const u of users.data) {
-                    const uid = u.uid;
-                    const userId = u.userId;
-                    const deviceName = (u.name && u.name.trim() !== '') ? u.name : `Empleado ${userId}`;
-
-                    let finalName = deviceName;
-                    const currentDbName = nameMap.get(Number(userId));
-                    if (currentDbName && !currentDbName.startsWith('Empleado ')) {
-                        finalName = currentDbName;
-                    }
-
-                    await pool.query(
-                        `INSERT INTO usuarios (zk_id, uid, nombre_completo, perfil_id)
-                         VALUES ($1, $2, $3, 1)
-                         ON CONFLICT (zk_id) DO UPDATE SET uid = EXCLUDED.uid, nombre_completo = $3`,
-                        [userId, uid, finalName]
-                    );
-                }
-            }
+        if (syncUsers) {
+            await syncUsersFromDevice(zk);
         }
 
         const logs = await zk.getAttendances();
         let nuevos = 0;
-
-        // Pre-cargar asistencias de los últimos 7 días
-        const asistRecientes = await dbQuery(
-            `SELECT zk_usuario_id, TO_CHAR(fecha_hora, 'YYYY-MM-DD HH24:MI:SS') as fecha_hora
-             FROM asistencias WHERE fecha_hora >= NOW() - INTERVAL '7 days'`
-        );
-        const asistSet = new Set(asistRecientes.map(a => `${a.zk_usuario_id}_${a.fecha_hora}`));
-
-        const hace7Dias = new Date();
-        hace7Dias.setDate(hace7Dias.getDate() - 7);
+        const minDate = new Date();
+        if (recentOnly) {
+            minDate.setHours(minDate.getHours() - RECENT_SYNC_LOOKBACK_HOURS);
+        } else {
+            minDate.setDate(minDate.getDate() - 7);
+        }
 
         if (logs && logs.data) {
-            for (const log of logs.data) {
-                if (!log.recordTime) continue;
+            const orderedLogs = logs.data
+                .slice()
+                .sort((a, b) => new Date(a.recordTime || a.attTime) - new Date(b.recordTime || b.attTime));
 
-                const d = new Date(log.recordTime);
-                if (d < hace7Dias) continue;
-
-                const fmt = (n) => String(n).padStart(2, '0');
-                const fechaStr = `${d.getFullYear()}-${fmt(d.getMonth() + 1)}-${fmt(d.getDate())}`;
-                const horaStr = `${fmt(d.getHours())}:${fmt(d.getMinutes())}:${fmt(d.getSeconds())}`;
-                const fechaSQL = `${fechaStr} ${horaStr}`;
-
-                const userId = (log.deviceUserId !== undefined) ? log.deviceUserId : (log.uid || 0);
-
-                if (asistSet.has(`${userId}_${fechaSQL}`)) continue;
-
-                const action = (log.action !== undefined) ? log.action : 0;
-                let permitir = true;
-
-                const rows = await dbQuery(
-                    `SELECT perfil_id, nombre_completo, rut, activo FROM usuarios WHERE zk_id = $1`,
-                    [userId]
-                );
-                const perfilId = (rows.length > 0) ? rows[0].perfil_id : 1;
-                const userData = rows.length > 0 ? rows[0] : { nombre_completo: `Empleado ${userId}`, rut: null, activo: 1 };
-
-                if (userData.activo === 0) continue;
-
-                const vales = await dbQuery(
-                    `SELECT * FROM vale_tipo WHERE $1::time BETWEEN hora_inicio AND hora_termino`,
-                    [horaStr]
-                );
-
-                if (vales.length > 0) {
-                    const vale = vales[0];
-
-                    const limites = await dbQuery(
-                        `SELECT cantidad FROM usuario_limites_diarios WHERE zk_usuario_id = $1 AND vale_tipo_id = $2`,
-                        [userId, vale.id]
-                    );
-
-                    let limitePermitido = 9999;
-                    if (limites.length > 0) {
-                        limitePermitido = limites[0].cantidad;
-                    } else {
-                        limitePermitido = (perfilId === 1) ? 1 : 9999;
-                    }
-
-                    if (limitePermitido < 9999) {
-                        const conteo = await dbQuery(
-                            `SELECT COUNT(*) as cnt FROM asistencias
-                             WHERE zk_usuario_id = $1 AND DATE(fecha_hora) = $2::date
-                             AND fecha_hora::time BETWEEN $3::time AND $4::time`,
-                            [userId, fechaStr, vale.hora_inicio, vale.hora_termino]
-                        );
-                        if (parseInt(conteo[0].cnt) >= limitePermitido) permitir = false;
-                    }
-                }
-
-                if (permitir) {
-                    const res = await pool.query(
-                        `INSERT INTO asistencias (zk_usuario_id, fecha_hora, tipo_evento_id)
-                         VALUES ($1, $2, $3)
-                         ON CONFLICT (zk_usuario_id, fecha_hora) DO NOTHING`,
-                        [userId, fechaSQL, action]
-                    );
-                    if (res.rowCount > 0) {
-                        nuevos++;
-                        notifyClients({
-                            type: 'NUEVA_MARCACION',
-                            data: {
-                                zk_id: userId,
-                                nombre_completo: userData.nombre_completo,
-                                rut: userData.rut,
-                                fecha_hora: fechaSQL
-                            }
-                        });
-                    }
-                }
+            for (const log of orderedLogs) {
+                if (await processAttendanceLog(log, { minDate, notify: notifyNew })) nuevos++;
             }
         }
 
-        if (nuevos > 0) console.log(`✅ [AUTO-TIEMPO REAL] Sync: ${nuevos} nuevas marcaciones ingresadas.`);
-
+        if (nuevos > 0) console.log(`✅ [${label}] Sync: ${nuevos} nuevas marcaciones ingresadas.`);
     } catch (e) {
         if (!isZkNoise(e)) {
-            console.error("❌ Sync Error:", zkMsg(e));
+            console.error('❌ Sync Error:', zkMsg(e));
         }
     } finally {
         try { await zk.disconnect(); } catch (e) {}
@@ -259,8 +298,87 @@ async function autoSync() {
     }
 }
 
-setInterval(autoSync, 3000);
-setTimeout(autoSync, 2000);
+function isRealtimeHealthy() {
+    if (!realtimeZk) return false;
+    const lastActivity = Math.max(lastRealtimeConnectedAt, lastRealtimeEventAt);
+    return Date.now() - lastActivity <= REALTIME_STALE_MS;
+}
+
+function scheduleRealtimeReconnect() {
+    if (realtimeReconnectTimer) return;
+    realtimeReconnectTimer = setTimeout(() => {
+        realtimeReconnectTimer = null;
+        startRealtimeListener();
+    }, REALTIME_RECONNECT_MS);
+}
+
+async function startRealtimeListener() {
+    if (realtimeConnecting || realtimeZk) return;
+    realtimeConnecting = true;
+
+    const zk = new ZKLib(zkConfig.ip, zkConfig.port, 10000, 4000);
+    try {
+        await new Promise((resolve, reject) => {
+            let done = false;
+            zk.createSocket((err) => { if (!done) { if (err) return reject(err); done = true; resolve(); } });
+            setTimeout(() => { if (!done) { done = true; resolve(); } }, 3000);
+        });
+
+        realtimeZk = zk;
+        lastRealtimeConnectedAt = Date.now();
+        console.log('✅ [ZK-REALTIME] Escuchando marcaciones en vivo.');
+
+        const socket = zk.zklibTcp && zk.zklibTcp.socket;
+        if (socket) {
+            socket.on('close', () => {
+                realtimeZk = null;
+                scheduleRealtimeReconnect();
+            });
+            socket.on('error', (e) => {
+                if (!isZkNoise(e)) console.error('❌ [ZK-REALTIME] Socket:', zkMsg(e));
+            });
+        }
+
+        await zk.getRealTimeLogs((data) => {
+            lastRealtimeEventAt = Date.now();
+            realtimeProcessQueue = realtimeProcessQueue
+                .then(async () => {
+                    const inserted = await processAttendanceLog(data);
+                    if (inserted) console.log(`✅ [ZK-REALTIME] Marcación ingresada: ${data.userId || data.deviceUserId}`);
+                })
+                .catch((e) => {
+                    if (!isZkNoise(e)) console.error('❌ [ZK-REALTIME] Error procesando marcación:', zkMsg(e));
+                });
+        });
+    } catch (e) {
+        try { await zk.disconnect(); } catch (err) {}
+        if (!isZkNoise(e)) console.error('❌ [ZK-REALTIME] Error:', zkMsg(e));
+        scheduleRealtimeReconnect();
+    } finally {
+        realtimeConnecting = false;
+    }
+}
+
+setTimeout(startRealtimeListener, 2000);
+
+// Respaldo rápido: si el canal en vivo no está sano, consulta el reloj con una ventana corta
+// y notifica por SSE. Esto mantiene la pantalla bajo 10s aun cuando CMD_REG_EVENT falle.
+setTimeout(() => {
+    if (!isRealtimeHealthy()) {
+        autoSync({ notifyNew: true, recentOnly: true, label: 'RESPALDO-RAPIDO' });
+    }
+}, FAST_FALLBACK_SYNC_INTERVAL_MS);
+
+setInterval(() => {
+    if (!isRealtimeHealthy()) {
+        autoSync({ notifyNew: true, recentOnly: true, label: 'RESPALDO-RAPIDO' });
+    }
+}, FAST_FALLBACK_SYNC_INTERVAL_MS);
+
+// Sincronización completa anti-pérdida. No notifica a la pantalla para no revivir marcas antiguas.
+setInterval(() => {
+    autoSync({ notifyNew: false, recentOnly: false, syncUsers: true, label: 'SYNC-COMPLETA' });
+}, FALLBACK_SYNC_INTERVAL_MS);
 
 
 // ============================================================
@@ -271,10 +389,18 @@ app.get('/api/events', (req, res) => {
     res.setHeader('Content-Type', 'text/event-stream');
     res.setHeader('Cache-Control', 'no-cache');
     res.setHeader('Connection', 'keep-alive');
+    res.setHeader('X-Accel-Buffering', 'no');
     res.flushHeaders();
     sseClients.add(res);
     req.on('close', () => sseClients.delete(res));
 });
+
+// Keepalive para mantener vivas conexiones SSE en móviles y proxies
+setInterval(() => {
+    for (const client of sseClients) {
+        try { client.write(': ping\n\n'); } catch(e) {}
+    }
+}, 25000);
 
 app.get('/api/config', (req, res) => {
     try {
@@ -364,7 +490,7 @@ app.get('/api/dashboard', async (req, res) => {
         if (vale_id) { where += ` AND v.id = $${pi}`; p.push(vale_id); pi++; }
 
         const stats = await dbQuery(`
-            SELECT COALESCE(v.nombre, 'Sin Clasificar') as title, COUNT(DISTINCT a.id) as value
+            SELECT COALESCE(v.nombre, 'Sin Clasificar') as title, COUNT(DISTINCT a.id)::int as value
             FROM asistencias a
             LEFT JOIN usuarios u ON a.zk_usuario_id = u.zk_id
             LEFT JOIN vale_tipo v ON a.fecha_hora::time BETWEEN v.hora_inicio AND v.hora_termino

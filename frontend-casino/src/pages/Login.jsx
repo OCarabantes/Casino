@@ -89,7 +89,7 @@ const Login = () => {
         </form>
         
         <div className="mt-8 text-center border-t border-gray-100 pt-4">
-          <p className="text-xs text-gray-400">© 2025 Karmac - Dep.TI- J.Peña/O.Carabentes/vs:1.01</p>
+          <p className="text-xs text-gray-400">© 2025 Karmac - Dep.TI- J.Peña/O.Carabantes/vs:2.1</p>
         </div>
       </div>
     </div>

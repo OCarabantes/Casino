@@ -8,7 +8,7 @@ const Vales = () => {
   const initialForm = { id: '', nombre: '', hora_inicio: '', hora_termino: '', turno_id: '' };
   const [formData, setFormData] = useState(initialForm);
 
-  const API_URL = window.location.origin;
+  const API_URL = window.location.origin + "/casino";
 
   const fetchData = async () => {
     setLoading(true);

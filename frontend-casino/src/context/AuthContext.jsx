@@ -4,7 +4,7 @@ const AuthContext = createContext();
 
 // TRUCO: Detecta automáticamente la IP del servidor
 const SERVER_IP = window.location.hostname; 
-const API_URL = window.location.origin;
+const API_URL = window.location.origin + "/casino";
 
 export const AuthProvider = ({ children }) => {
   const [user, setUser] = useState(null);
@@ -55,7 +55,7 @@ export const AuthProvider = ({ children }) => {
     setUser(null);
     localStorage.removeItem('karmac_user');
     localStorage.removeItem('karmac_logId');
-    window.location.href = '/login';
+    window.location.href = '/casino/login';
   };
 
   return (

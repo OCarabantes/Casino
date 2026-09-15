@@ -22,6 +22,7 @@ services:
     networks:
       - zk_net
       - appcalidad_erp_network
+      - desposte_network
     healthcheck:
       test: ["CMD-SHELL", "pgrep nginx || exit 1"]
       interval: 30s
@@ -141,4 +142,6 @@ networks:
     driver: bridge
     internal: false
   appcalidad_erp_network:
+    external: true
+  desposte_network:
     external: true

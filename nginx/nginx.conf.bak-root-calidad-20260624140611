@@ -1,0 +1,168 @@
+map $http_referer $root_api_backend {
+    default http://backend:4000;
+    ~*/casino http://app:3000;
+}
+
+server {
+    listen 80;
+    server_name 192.168.10.25;
+
+    resolver 127.0.0.11 valid=30s ipv6=off;
+
+    set $calidad_frontend http://frontend:3000;
+    set $calidad_backend  http://backend:4000;
+    set $casino_app       http://app:3000;
+
+    # ── 1. Portal estático en la raíz ──────────────────────────
+    location = / {
+        root /usr/share/nginx/html;
+        try_files /index.html =404;
+    }
+
+    # CSS/fuentes del portal
+    location = /styles.css {
+        root /usr/share/nginx/html;
+    }
+
+    # ── 2. APPCALIDAD bajo /calidad/ ──────────────────────────
+    location = /calidad {
+        return 301 /calidad/login;
+    }
+
+    location /calidad/ {
+        rewrite ^/calidad/(.*)$ /$1 break;
+        proxy_pass $calidad_frontend;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Forwarded-Prefix /calidad;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection "upgrade";
+        proxy_connect_timeout 60s;
+        proxy_send_timeout 60s;
+        proxy_read_timeout 60s;
+    }
+
+    # Compatibilidad assets APPCALIDAD referenciados con ruta absoluta
+    location /icons/ {
+        proxy_pass $calidad_frontend;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+    }
+
+    location = /LOGO.png {
+        proxy_pass $calidad_frontend;
+        proxy_set_header Host $host;
+    }
+
+    location = /LOGOBK.png {
+        proxy_pass $calidad_frontend;
+        proxy_set_header Host $host;
+    }
+
+    # ── 3. API sin prefijo: Calidad por defecto, Casino si viene desde /casino ──
+    location /api/ {
+        proxy_pass $root_api_backend;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+    }
+
+    # Reporte sin prefijo
+    location /reporte/ {
+        proxy_pass $casino_app/reporte/;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_read_timeout 60s;
+    }
+
+    # Sync sin prefijo
+    location = /sync {
+        proxy_pass $casino_app/sync;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+    }
+
+    # Logo sin prefijo
+    location = /logo.png {
+        proxy_pass $casino_app/logo.png;
+        proxy_set_header Host $host;
+    }
+
+    # Audio sin prefijo
+    location /public/ {
+        proxy_pass $casino_app/public/;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+    }
+
+    # ── 3. App Casino bajo /casino/ ─────────────────────────────
+    # SSE con prefijo
+    location /casino/api/events {
+        rewrite ^/casino/(.*)$ /$1 break;
+        proxy_pass $casino_app;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_read_timeout 24h;
+        proxy_send_timeout 24h;
+        proxy_buffering off;
+        proxy_cache off;
+    }
+
+    # Reporte Excel con prefijo
+    location /casino/reporte/ {
+        rewrite ^/casino/(.*)$ /$1 break;
+        proxy_pass $casino_app;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_read_timeout 60s;
+    }
+
+    # API con prefijo
+    location /casino/api/ {
+        rewrite ^/casino/(.*)$ /$1 break;
+        proxy_pass $casino_app;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    }
+
+    # Assets estáticos con prefijo
+    location /casino/assets/ {
+        rewrite ^/casino/(.*)$ /$1 break;
+        proxy_pass $casino_app;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        expires 7d;
+        add_header Cache-Control "public, immutable";
+    }
+
+    # Audio con prefijo
+    location /casino/public/ {
+        rewrite ^/casino/(.*)$ /$1 break;
+        proxy_pass $casino_app;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+    }
+
+    # Logo con prefijo
+    location /casino/logo.png {
+        rewrite ^/casino/(.*)$ /$1 break;
+        proxy_pass $casino_app;
+        proxy_set_header Host $host;
+    }
+
+    # SPA — todas las demás rutas del casino
+    location /casino/ {
+        rewrite ^/casino/(.*)$ /$1 break;
+        proxy_pass $casino_app;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    }
+}

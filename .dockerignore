@@ -1,0 +1,37 @@
+# Docker build context: keep only runtime files for zk_app
+.git
+.gitignore
+.claude
+.env
+*.log
+*.sql
+
+node_modules
+npm-debug.log*
+
+frontend-casino/*
+!frontend-casino/dist
+!frontend-casino/dist/**
+frontend-casino/node_modules
+
+Dockerfile*
+docker-compose*.yml
+nginx
+portal
+
+check_*.js
+find_user*.js
+verify*.js
+test_*.js
+temp_*.js
+search_*.js
+scan_users.js
+dump_zk.js
+list_with_ruts.js
+manual_db_test.js
+update_employees.js
+fix_divergence.js
+add_uid_column.js
+server - copia.js
+script.txt
+Utilitarios.txt

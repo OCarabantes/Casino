@@ -1,9 +1,12 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { FiActivity, FiCheckCircle, FiArrowLeft, FiUsers, FiMaximize2, FiMinimize2 } from 'react-icons/fi';
 import { Link, useLocation } from 'react-router-dom';
 import logoKarmac from '../assets/logo.png';
 
-const formatFH = (fh) => typeof fh === 'string' ? fh : new Date(fh).toISOString().replace('T', ' ').substring(0, 19);
+const formatFH = (fh) => {
+  const s = typeof fh === 'string' ? fh : new Date(fh).toISOString();
+  return s.replace('T', ' ').substring(0, 19);
+};
 
 const MonitorVivo = () => {
   const [ultimoMarcaje, setUltimoMarcaje] = useState(null);
@@ -47,7 +50,7 @@ const MonitorVivo = () => {
     };
   }, []);
 
-  const API_URL = window.location.origin;
+  const API_URL = window.location.origin + "/casino";
 
   const fetchAudioConfig = async () => {
     try {
@@ -64,9 +67,9 @@ const MonitorVivo = () => {
 
   const fetchData = async () => {
     try {
-      const localISO = (d) => { const z = d.getTimezoneOffset() * 5000; return new Date(d.getTime() - z).toISOString().split('T')[0]; };
+      const localISO = (d) => { const z = d.getTimezoneOffset() * 60000; return new Date(d.getTime() - z).toISOString().split('T')[0]; };
       const hoy = localISO(new Date());
-      const response = await fetch(`${API_URL}/api/dashboard?inicio=${hoy}&fin=${hoy}`);
+      const response = await fetch(`${API_URL}/api/dashboard?inicio=${hoy}&fin=${hoy}&_t=${Date.now()}`, { cache: 'no-store' });
       const data = await response.json();
       const logs = data.logs || [];
       const stats = data.stats || [];
@@ -74,7 +77,7 @@ const MonitorVivo = () => {
       if (logs.length > 0) {
         if (!ultimoMarcaje || logs[0].id !== ultimoMarcaje.id) {
           setUltimoMarcaje(logs[0]);
-          setHistorial(logs.slice(1, 7));
+          setHistorial(logs.slice(0, 6));
         }
       }
       const ahora = new Date().toLocaleTimeString('es-CL', { hour12: false });
@@ -82,51 +85,73 @@ const MonitorVivo = () => {
       if (valeActivo) {
         setValeActualNombre(valeActivo.nombre);
         const statVale = stats.find(s => s.title === valeActivo.nombre);
-        setConteoActual(statVale ? statVale.value : 0);
+        setConteoActual(statVale ? Number(statVale.value) : 0);
       } else {
         setValeActualNombre('Total Día');
-        const total = stats.reduce((acc, curr) => acc + curr.value, 0);
+        const total = stats.reduce((acc, curr) => acc + Number(curr.value), 0);
         setConteoActual(total);
       }
     } catch (error) { console.error("Conexión perdida...", error); }
   };
 
+  const sseRef = useRef(null);
+  const reconnectRef = useRef(null);
+
+  const fetchConfigAndPlay = async () => {
+    try {
+      const res = await fetch(`${API_URL}/api/config`);
+      const data = await res.json();
+      if (data.audioFilename) {
+        const audio = new Audio(`${API_URL}/public/audio/${data.audioFilename}?t=${Date.now()}`);
+        audio.volume = data.volumenAudio !== undefined ? data.volumenAudio / 100 : 0.5;
+        audio.play().catch(e => console.log("Navegador bloquea autoplay", e));
+      } else {
+        const synth = window.speechSynthesis;
+        const ut = new SpeechSynthesisUtterance("Acceso correcto");
+        ut.lang = "es-ES";
+        synth.speak(ut);
+      }
+    } catch (e) { console.error("Fallo audio:", e); }
+  };
+
   useEffect(() => {
     fetchData();
     fetchAudioConfig();
-    const sse = new EventSource(`${API_URL}/api/events`);
-    sse.onmessage = (event) => {
-      try {
-        const msg = JSON.parse(event.data);
-        if (msg.type === 'NUEVA_MARCACION') {
-          const nuevo = msg.data;
-          setHistorial(prev => [nuevo, ...prev].slice(0, 6));
-          setUltimoMarcaje(nuevo);
-          fetchConfigAndPlay();
-          fetchData();
-        }
-      } catch(e) {}
+
+    const connect = () => {
+      if (reconnectRef.current) { clearTimeout(reconnectRef.current); reconnectRef.current = null; }
+      const sse = new EventSource(`${API_URL}/api/events`);
+      sseRef.current = sse;
+      sse.onmessage = (event) => {
+        try {
+          const msg = JSON.parse(event.data);
+          if (msg.type === 'NUEVA_MARCACION') {
+            const nuevo = msg.data;
+            setHistorial(prev => [nuevo, ...prev].slice(0, 6));
+            setUltimoMarcaje(nuevo);
+            fetchConfigAndPlay();
+            fetchData();
+          }
+        } catch(e) {}
+      };
+      sse.onerror = () => {
+        sse.close();
+        sseRef.current = null;
+        reconnectRef.current = setTimeout(connect, 5000);
+      };
     };
-    const fetchConfigAndPlay = async () => {
-      try {
-        const res = await fetch(`${API_URL}/api/config`);
-        const data = await res.json();
-        if (data.audioFilename) {
-          const audio = new Audio(`${API_URL}/public/audio/${data.audioFilename}?t=${Date.now()}`);
-          audio.volume = data.volumenAudio !== undefined ? data.volumenAudio / 100 : 0.5;
-          audio.play().catch(e => console.log("Navegador bloquea autoplay", e));
-        } else {
-          const synth = window.speechSynthesis;
-          const ut = new SpeechSynthesisUtterance("Acceso correcto");
-          ut.lang = "es-ES";
-          synth.speak(ut);
-        }
-      } catch (e) { console.error("Fallo audio:", e); }
-    };
+
+    connect();
+
     const timerClock = setInterval(() => setHoraActual(new Date()), 1000);
+    // Polling de respaldo cada 5s para que todos los navegadores converjan rápido.
+    const timerPoll = setInterval(fetchData, 5000);
+
     return () => {
       clearInterval(timerClock);
-      sse.close();
+      clearInterval(timerPoll);
+      if (sseRef.current) sseRef.current.close();
+      if (reconnectRef.current) clearTimeout(reconnectRef.current);
     };
   }, []);
 
@@ -134,26 +159,18 @@ const MonitorVivo = () => {
     <div className="min-h-screen bg-gray-50 text-gray-800 flex flex-col p-2 md:p-6 overflow-y-auto lg:overflow-hidden font-sans relative">
 
       {!sonidoHabilitado && (
-        <div className="fixed inset-0 bg-black/80 z-[9999] flex items-center justify-center backdrop-blur-sm">
-          <button
-            onClick={() => {
-              setSonidoHabilitado(true);
-              const docEl = document.documentElement;
-              const requestFs = docEl.requestFullscreen || docEl.webkitRequestFullscreen || docEl.mozRequestFullScreen || docEl.msRequestFullscreen;
-              if (requestFs && !document.fullscreenElement && !document.webkitFullscreenElement && !document.mozFullScreenElement && !document.msFullscreenElement) {
-                requestFs.call(docEl).catch(e => console.log("Fullscreen bloqueado", e));
-              }
-              const silence = new Audio();
-              silence.play().catch(e=>{});
-            }}
-            className="bg-white text-karmac-red border-4 border-karmac-red font-black text-xl md:text-3xl px-8 py-6 rounded-3xl shadow-[0_0_50px_rgba(215,25,32,0.4)] flex flex-col items-center gap-4 hover:scale-105 transition-all text-center"
-          >
-            <div className="bg-red-50 p-4 rounded-full mb-2">
-              <svg width="64" height="64" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon><path d="M15.54 8.46a5 5 0 0 1 0 7.07"></path><path d="M19.07 4.93a10 10 0 0 1 0 14.14"></path></svg>
-            </div>
-            INICIAR MONITOR EN<br/>PANTALLA COMPLETA
-          </button>
-        </div>
+        <button
+          onClick={() => {
+            setSonidoHabilitado(true);
+            const silence = new Audio();
+            silence.play().catch(e=>{});
+          }}
+          className="fixed right-4 bottom-4 z-[60] bg-white text-karmac-red border-2 border-karmac-red font-black text-sm md:text-base px-4 py-3 rounded-xl shadow-lg flex items-center gap-3 hover:scale-105 transition-all"
+          title="Activar sonido para nuevas marcaciones"
+        >
+          <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon><path d="M15.54 8.46a5 5 0 0 1 0 7.07"></path><path d="M19.07 4.93a10 10 0 0 1 0 14.14"></path></svg>
+          ACTIVAR SONIDO
+        </button>
       )}
 
       <div className="flex flex-col sm:flex-row justify-between items-center mb-4 pb-4 gap-2 sm:gap-0">
@@ -186,14 +203,14 @@ const MonitorVivo = () => {
 
       <div className="flex flex-col lg:flex-row gap-4 md:gap-8 flex-1 lg:min-h-0">
 
-        <div className="w-full lg:w-8/12 bg-karmac-red rounded-3xl shadow-2xl p-4 md:p-8 flex flex-col items-center justify-between relative overflow-hidden border border-red-600 text-white min-h-[500px] lg:min-h-0">
+        <div className="w-full lg:w-8/12 bg-karmac-red rounded-3xl shadow-2xl p-4 md:p-8 flex flex-col items-center justify-between relative overflow-hidden border border-red-600 text-white min-h-[220px] sm:min-h-[380px] lg:min-h-0">
           <div className="flex-1 flex flex-col justify-center items-center z-10 w-full mt-4 lg:mt-0">
             <div className="flex items-center gap-2 md:gap-3 text-red-200 opacity-90 bg-black/20 px-4 md:px-6 py-2 rounded-full transform scale-90 md:scale-100">
               <FiUsers size={20} className="md:w-7 md:h-7" />
               <span className="text-lg md:text-2xl font-bold uppercase tracking-widest">{valeActualNombre}</span>
             </div>
             <div className="leading-none font-black text-white drop-shadow-2xl filter flex items-center justify-center my-4 md:my-2 transition-all duration-300">
-              <span className="text-[8rem] sm:text-[12rem] md:text-[15rem] lg:text-[20rem] xl:text-[25rem]">
+              <span className="text-[6rem] sm:text-[10rem] md:text-[14rem] lg:text-[18rem] xl:text-[23rem]">
                 {conteoActual}
               </span>
             </div>
@@ -208,7 +225,7 @@ const MonitorVivo = () => {
                     <FiCheckCircle size={12} /> Último Ingreso
                   </span>
                 </div>
-                <h2 className="text-2xl sm:text-4xl md:text-6xl font-black text-white leading-tight uppercase drop-shadow-md truncate px-2 md:px-4">
+                <h2 className="text-xl sm:text-3xl md:text-5xl font-black text-white leading-tight uppercase drop-shadow-md truncate px-2 md:px-4">
                   {ultimoMarcaje.nombre_completo}
                 </h2>
                 <div className="text-red-100 text-lg md:text-xl font-medium uppercase tracking-widest mt-1 opacity-90">
@@ -231,7 +248,7 @@ const MonitorVivo = () => {
         </div>
 
         <div className="w-full lg:w-4/12 flex flex-col gap-4 md:gap-6 mb-4 lg:mb-0">
-          <div className="bg-white rounded-3xl border border-gray-200 shadow-sm p-4 md:p-6 flex flex-col flex-1 h-[400px] lg:h-auto min-h-0">
+          <div className="bg-white rounded-3xl border border-gray-200 shadow-sm p-4 md:p-6 flex flex-col flex-1 h-[180px] sm:h-[280px] lg:h-auto min-h-0">
             <h3 className="text-base md:text-lg font-bold text-gray-700 mb-4 md:mb-6 flex items-center gap-2 uppercase tracking-wider border-b border-gray-100 pb-3">
               <FiActivity className="text-karmac-red"/> Historial Reciente
             </h3>

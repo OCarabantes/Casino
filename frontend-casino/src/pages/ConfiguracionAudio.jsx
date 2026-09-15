@@ -8,7 +8,7 @@ const ConfiguracionAudio = () => {
   const [mensaje, setMensaje] = useState({ texto: '', tipo: '' });
   const [isSaving, setIsSaving] = useState(false);
 
-  const API_URL = window.location.origin;
+  const API_URL = window.location.origin + "/casino";
 
   const fetchConfig = async () => {
     try {

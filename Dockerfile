@@ -1,5 +1,6 @@
 # ============================================================
-# Dockerfile SEGURO - ZK Dashboard (Node.js)
+# Dockerfile - ZK Dashboard (Node.js)
+# Optimizado para rebuilds rápidos: contexto mínimo y sin chown -R.
 # ============================================================
 
 FROM node:20-alpine AS deps
@@ -22,16 +23,18 @@ ENV NODE_ENV=production \
     ZK_IP=192.168.10.24 \
     ZK_PORT=4370
 
-RUN apk update && apk upgrade --no-cache && \
-    apk add --no-cache wget && \
-    rm -rf /var/cache/apk/*
-
-RUN mkdir -p public/audio
+RUN apk add --no-cache wget && \
+    mkdir -p /app/public/audio && \
+    chown -R node:node /app/public
 
 COPY --from=deps /app/node_modules ./node_modules
-COPY . .
+COPY --chown=node:node package.json package-lock.json* ./
+COPY --chown=node:node server.js ./
+COPY --chown=node:node config.json ./
+COPY --chown=node:node public ./public
+COPY --chown=node:node views ./views
+COPY --chown=node:node frontend-casino/dist ./frontend-casino/dist
 
-RUN chown -R node:node /app
 USER node
 
 EXPOSE 3000

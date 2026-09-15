@@ -23,7 +23,7 @@ const Usuarios = () => {
 
   const areaRef = useRef(null);
   const cargoRef = useRef(null);
-  const API_URL = window.location.origin;
+  const API_URL = window.location.origin + "/casino";
 
   const fetchData = async () => {
     setLoading(true);

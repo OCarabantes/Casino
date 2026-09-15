@@ -27,7 +27,7 @@ const AppLayout = ({ children }) => <Layout>{children}</Layout>;
 function App() {
   return (
     <AuthProvider>
-      <Router>
+      <Router basename="/casino">
         <Routes>
           <Route path="/login" element={<Login />} />
 

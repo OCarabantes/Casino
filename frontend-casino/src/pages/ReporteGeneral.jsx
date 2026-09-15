@@ -8,7 +8,7 @@ const ReporteGeneral = () => {
   const [loading, setLoading] = useState(true);
   const [syncing, setSyncing] = useState(false);
 
-  const API_URL = window.location.origin;
+  const API_URL = window.location.origin + "/casino";
 
   const hoy = new Date();
   const localISO = (d) => { const z = d.getTimezoneOffset() * 60000; return new Date(d.getTime() - z).toISOString().split('T')[0]; };

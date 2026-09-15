@@ -14,7 +14,7 @@ const ConfiguracionCorreo = () => {
   const [saving, setSaving] = useState(false);
   const [mensaje, setMensaje] = useState({ tipo: '', texto: '' });
 
-  const API_URL = window.location.origin;
+  const API_URL = window.location.origin + "/casino";
 
   useEffect(() => {
     fetchConfig();

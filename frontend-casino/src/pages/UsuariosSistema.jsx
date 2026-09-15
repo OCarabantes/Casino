@@ -10,7 +10,7 @@ const UsuariosSistema = () => {
   const initialForm = { id: '', usuario: '', password: '', nombre: '', perfil_id: 1 };
   const [formData, setFormData] = useState(initialForm);
 
-  const API_URL = window.location.origin;
+  const API_URL = window.location.origin + "/casino";
 
   const fetchData = async () => {
     try {
