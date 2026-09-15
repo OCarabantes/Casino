@@ -21,6 +21,19 @@ const pool = new Pool({
     port:     parseInt(process.env.DB_PORT || '5432'),
 });
 
+// Auto-migración para que login_logs acepte IDs de usuarios alfanuméricos / UUIDs de la API Central
+pool.query(`
+    DO $$
+    BEGIN
+        IF EXISTS (
+            SELECT 1 FROM information_schema.columns 
+            WHERE table_name = 'login_logs' AND column_name = 'usuario_id' AND data_type = 'integer'
+        ) THEN
+            ALTER TABLE login_logs ALTER COLUMN usuario_id TYPE VARCHAR(100);
+        END IF;
+    END $$;
+`).catch(err => console.log('Aviso migración login_logs:', err.message));
+
 // Helper: ejecutar query pg con la misma interfaz que mysql2
 // Retorna array de filas directamente (equivalente al [rows] de mysql2)
 const dbQuery = async (sql, params = []) => {
@@ -32,6 +45,144 @@ const zkIp   = process.env.ZK_IP   || '192.168.10.24';
 const zkPort = parseInt(process.env.ZK_PORT || '4370');
 const zkConfig = { ip: zkIp, port: zkPort, timeout: 10000, inport: 5200 };
 const CONFIG_FILE = path.join(__dirname, 'config.json');
+
+const usersApiConfig = {
+    url: (process.env.USERS_API_URL || 'http://localhost:3010').replace(/\/$/, ''),
+    clientId: process.env.USERS_API_CLIENT_ID || '',
+    clientSecret: process.env.USERS_API_CLIENT_SECRET || '',
+    company: process.env.USERS_API_COMPANY || '',
+    pageSize: Math.min(Math.max(parseInt(process.env.USERS_API_PAGE_SIZE || '100'), 1), 100),
+    timeoutMs: Math.max(parseInt(process.env.USERS_API_TIMEOUT_MS || '10000'), 1000)
+};
+
+const usersApiEnabled = () => Boolean(
+    usersApiConfig.url && usersApiConfig.clientId && usersApiConfig.clientSecret && usersApiConfig.company
+);
+
+const normalizeRut = (rut) => String(rut || '').replace(/\./g, '').replace(/\s/g, '').toLowerCase();
+const normalizeCompany = (company) => String(company || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim().toLowerCase();
+
+const zkIdFromRut = (rut) => {
+    const normalized = normalizeRut(rut);
+    const match = normalized.match(/^(\d{7,8})-[0-9k]$/);
+    return match ? match[1] : null;
+};
+
+const fetchCompanyUsers = async () => {
+    if (!usersApiEnabled()) return null;
+
+    const authorization = `Basic ${Buffer.from(`${usersApiConfig.clientId}:${usersApiConfig.clientSecret}`).toString('base64')}`;
+    const users = [];
+    let page = 1;
+    let total = null;
+
+    while (total === null || users.length < total) {
+        const params = new URLSearchParams({
+            page: String(page),
+            limit: String(usersApiConfig.pageSize),
+            company: usersApiConfig.company,
+            sortBy: 'createdAt',
+            sortOrder: 'ASC'
+        });
+        const controller = new AbortController();
+        const timeout = setTimeout(() => controller.abort(), usersApiConfig.timeoutMs);
+        let response;
+        try {
+            response = await fetch(`${usersApiConfig.url}/api/integrations/users?${params}`, {
+                headers: { Authorization: authorization, Accept: 'application/json' },
+                signal: controller.signal
+            });
+        } finally {
+            clearTimeout(timeout);
+        }
+
+        const body = await response.json().catch(() => ({}));
+        if (!response.ok) {
+            throw new Error(`API de usuarios respondió ${response.status}: ${body?.error?.message || body?.error || response.statusText}`);
+        }
+        if (!Array.isArray(body.data) || !body.pagination) {
+            throw new Error('Respuesta inválida de la API de usuarios');
+        }
+
+        users.push(...body.data);
+        total = Number(body.pagination.total);
+        if (body.data.length === 0 || page >= Number(body.pagination.totalPages)) break;
+        page += 1;
+    }
+
+    return users;
+};
+
+const syncCompanyUsers = async () => {
+    const externalUsers = await fetchCompanyUsers();
+    if (!externalUsers) return { configured: false, imported: 0, skipped: 0 };
+
+    let imported = 0;
+    let skipped = 0;
+    const expectedCompany = normalizeCompany(usersApiConfig.company);
+    for (const externalUser of externalUsers) {
+        if (normalizeCompany(externalUser.company) !== expectedCompany) {
+            continue;
+        }
+        const zkId = zkIdFromRut(externalUser.rut);
+        if (!zkId) {
+            skipped += 1;
+            continue;
+        }
+
+        const fullName = `${externalUser.firstName || ''} ${externalUser.lastName || ''}`.trim().toUpperCase();
+        if (!fullName) {
+            skipped += 1;
+            continue;
+        }
+
+        let centroCostoId = null;
+        const department = externalUser.department;
+        if (department?.name) {
+            const existingArea = await dbQuery(
+                `SELECT id FROM centros_costo
+                 WHERE ($1::text IS NOT NULL AND codigo = $1) OR nombre = $2
+                 ORDER BY id LIMIT 1`,
+                [department.code || null, department.name]
+            );
+            if (existingArea.length === 0) {
+                const insertedArea = await dbQuery(
+                    'INSERT INTO centros_costo (codigo, nombre) VALUES ($1, $2) RETURNING id',
+                    [department.code || null, department.name]
+                );
+                existingArea.push(insertedArea[0]);
+            }
+            centroCostoId = existingArea[0]?.id || null;
+        }
+
+        let cargoId = null;
+        const cargo = externalUser.position || externalUser.cargo;
+        if (cargo) {
+            const cargoRows = await dbQuery(
+                `INSERT INTO cargos (nombre) VALUES ($1)
+                 ON CONFLICT (nombre) DO UPDATE SET nombre = EXCLUDED.nombre RETURNING id`,
+                [cargo]
+            );
+            cargoId = cargoRows[0]?.id || (await dbQuery('SELECT id FROM cargos WHERE nombre = $1', [cargo]))[0]?.id || null;
+        }
+
+        await pool.query(
+            `INSERT INTO usuarios (zk_id, nombre_completo, rut, centro_costo_id, cargo_id, cargo, activo)
+             VALUES ($1, $2, $3, $4, $5, $6, $7)
+             ON CONFLICT (zk_id) DO UPDATE SET
+               nombre_completo = EXCLUDED.nombre_completo,
+               rut = EXCLUDED.rut,
+               centro_costo_id = EXCLUDED.centro_costo_id,
+               cargo_id = EXCLUDED.cargo_id,
+               cargo = EXCLUDED.cargo,
+               activo = EXCLUDED.activo`,
+            [zkId, fullName, normalizeRut(externalUser.rut), centroCostoId, cargoId, cargo || null, externalUser.active === true ? 1 : 0]
+        );
+        imported += 1;
+    }
+
+    return { configured: true, imported, skipped };
+};
 
 // --- SERVER SENT EVENTS (SSE) PARA TIEMPO REAL ---
 const sseClients = new Set();
@@ -439,33 +590,211 @@ app.post('/api/config/audio', upload.single('audio'), (req, res) => {
 // 3. RUTAS API GENERALES
 // ============================================================
 
+// Helper de resolución de correos según entrada de usuario
+const resolveCandidateEmails = (input) => {
+    const trimmed = String(input || '').trim();
+    if (!trimmed) return [];
+    if (trimmed.includes('@')) return [trimmed.toLowerCase()];
+    if (trimmed.toLowerCase() === 'admin') return ['admin@empresa.cl', `${trimmed.toLowerCase()}@karmac.cl`];
+    return [`${trimmed.toLowerCase()}@karmac.cl`, `${trimmed.toLowerCase()}@karmac.local`];
+};
+
 app.post('/api/login', async (req, res) => {
-    const { usuario, password } = req.body;
+    const rawUser = String(req.body.usuario || req.body.email || '').trim();
+    const password = String(req.body.password || '');
+
+    if (!rawUser || !password) {
+        return res.status(400).json({ success: false, message: 'Usuario y contraseña son requeridos' });
+    }
+
+    let centralAuthSuccess = false;
+    let centralAuthData = null;
+    let centralErrorMessage = null;
+
+    // 1. Intento de autenticación contra la API Central de Usuarios
+    if (usersApiConfig.url) {
+        const candidates = resolveCandidateEmails(rawUser);
+        for (const emailAttempt of candidates) {
+            try {
+                const controller = new AbortController();
+                const timeout = setTimeout(() => controller.abort(), 6000);
+                const authRes = await fetch(`${usersApiConfig.url}/api/auth/login`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
+                    body: JSON.stringify({ email: emailAttempt, password }),
+                    signal: controller.signal
+                }).finally(() => clearTimeout(timeout));
+
+                const authJson = await authRes.json().catch(() => ({}));
+                if (authRes.ok && authJson.success && authJson.data) {
+                    centralAuthSuccess = true;
+                    centralAuthData = authJson.data;
+                    break;
+                } else if (authRes.status === 401 || authRes.status === 403) {
+                    centralErrorMessage = authJson.error?.message || 'Credenciales incorrectas';
+                }
+            } catch (fetchErr) {
+                console.warn('API Central de usuarios no disponible para login:', fetchErr.message);
+                break;
+            }
+        }
+    }
+
+    // Si la API Central autenticó con éxito
+    if (centralAuthSuccess && centralAuthData) {
+        const { user, applications, accessToken, refreshToken } = centralAuthData;
+        const isSuperAdmin = Boolean(user.isSuperAdmin);
+        const casinoApp = (applications || []).find(a => (a.code || '').toUpperCase() === 'CASINO');
+
+        // Validar autorización para la app CASINO
+        if (!isSuperAdmin && !casinoApp) {
+            return res.status(403).json({
+                success: false,
+                message: 'Tu cuenta está activa, pero no tiene permisos asignados para acceder al sistema de Casino.'
+            });
+        }
+
+        const roleCode = isSuperAdmin ? 'SUPER_ADMIN' : (casinoApp?.role?.code || 'VISOR');
+        const roleName = isSuperAdmin ? 'Super Administrador' : (casinoApp?.role?.name || 'Visualizador');
+        const permissions = isSuperAdmin ? ['*'] : (casinoApp?.permissions || []);
+        const perfil_id = (isSuperAdmin || roleCode === 'ADMIN') ? 2 : 1;
+
+        const sessionUser = {
+            id: user.id,
+            email: user.email,
+            usuario: user.email.split('@')[0],
+            nombre: `${user.firstName || ''} ${user.lastName || ''}`.trim() || user.email,
+            rut: user.rut || null,
+            cargo: user.cargo || user.position || null,
+            department: user.department?.name || null,
+            perfil_id,
+            role: roleCode,
+            roleName,
+            permissions,
+            isSuperAdmin,
+            authSource: 'central',
+            accessToken,
+            refreshToken
+        };
+
+        req.session.user = sessionUser;
+
+        let logId = null;
+        try {
+            const log = await pool.query(
+                'INSERT INTO login_logs (usuario_id, usuario_nombre, ip_address) VALUES ($1, $2, $3) RETURNING id',
+                [String(sessionUser.id), sessionUser.nombre, req.ip]
+            );
+            logId = log.rows[0]?.id;
+        } catch (e) {}
+
+        return res.json({ success: true, user: sessionUser, logId });
+    }
+
+    // 2. Modo Contingencia / Rescate Local (usuarios_sistema de PostgreSQL)
     try {
         const rows = await dbQuery(
             'SELECT * FROM usuarios_sistema WHERE usuario = $1 AND password = $2',
-            [usuario, password]
+            [rawUser, password]
         );
         if (rows.length > 0) {
             const user = rows[0];
-            const log = await pool.query(
-                'INSERT INTO login_logs (usuario_id, usuario_nombre, ip_address) VALUES ($1, $2, $3) RETURNING id',
-                [user.id, user.nombre, req.ip]
-            );
-            req.session.user = user;
-            res.json({ success: true, user, logId: log.rows[0].id });
-        } else {
-            res.status(401).json({ success: false, message: "Credenciales incorrectas" });
+            const sessionUser = {
+                id: String(user.id),
+                email: `${user.usuario}@karmac.local`,
+                usuario: user.usuario,
+                nombre: user.nombre || user.usuario,
+                perfil_id: user.perfil_id,
+                role: user.perfil_id === 2 ? 'ADMIN' : 'VISOR',
+                roleName: user.perfil_id === 2 ? 'Administrador (Contingencia)' : 'General (Contingencia)',
+                permissions: user.perfil_id === 2 ? ['*'] : ['dashboard.view', 'monitor.view', 'reports.view'],
+                isSuperAdmin: user.perfil_id === 2,
+                authSource: 'local_fallback'
+            };
+
+            req.session.user = sessionUser;
+
+            let logId = null;
+            try {
+                const log = await pool.query(
+                    'INSERT INTO login_logs (usuario_id, usuario_nombre, ip_address) VALUES ($1, $2, $3) RETURNING id',
+                    [String(user.id), user.nombre, req.ip]
+                );
+                logId = log.rows[0]?.id;
+            } catch (e) {}
+
+            return res.json({ success: true, user: sessionUser, logId });
         }
-    } catch (e) { res.status(500).json({ error: e.message }); }
+    } catch (e) {
+        console.error('Error verificando usuario local:', e.message);
+    }
+
+    return res.status(401).json({
+        success: false,
+        message: centralErrorMessage || 'Credenciales incorrectas'
+    });
 });
 
 app.post('/api/logout', async (req, res) => {
-    req.session.destroy();
-    if (req.body.logId) {
-        try { await pool.query('UPDATE login_logs SET fecha_fin = NOW() WHERE id = $1', [req.body.logId]); } catch (e) {}
+    const logId = req.body?.logId;
+    if (logId) {
+        try { await pool.query('UPDATE login_logs SET fecha_fin = NOW() WHERE id = $1', [logId]); } catch (e) {}
     }
+    req.session.destroy();
     res.json({ success: true });
+});
+
+app.get('/api/auth/me', (req, res) => {
+    if (req.session && req.session.user) {
+        return res.json({ success: true, user: req.session.user });
+    }
+    res.status(401).json({ success: false, message: 'No autenticado' });
+});
+
+// Rutas de Usuarios Sistema (Cuentas Locales de Contingencia)
+app.get('/api/usuarios_sistema', async (req, res) => {
+    try {
+        const rows = await dbQuery('SELECT id, usuario, nombre, perfil_id FROM usuarios_sistema ORDER BY id ASC');
+        res.json(rows);
+    } catch(e) { res.status(500).json({ error: e.message }); }
+});
+
+app.post('/api/usuarios_sistema', async (req, res) => {
+    const { usuario, password, nombre, perfil_id } = req.body;
+    try {
+        const result = await dbQuery(
+            'INSERT INTO usuarios_sistema (usuario, password, nombre, perfil_id) VALUES ($1, $2, $3, $4) RETURNING id',
+            [usuario, password, nombre, perfil_id]
+        );
+        res.json({ success: true, id: result[0]?.id });
+    } catch(e) { res.status(500).json({ success: false, error: e.message }); }
+});
+
+app.put('/api/usuarios_sistema/:id', async (req, res) => {
+    const { id } = req.params;
+    const { usuario, password, nombre, perfil_id } = req.body;
+    try {
+        if (password) {
+            await pool.query(
+                'UPDATE usuarios_sistema SET usuario=$1, password=$2, nombre=$3, perfil_id=$4 WHERE id=$5',
+                [usuario, password, nombre, perfil_id, id]
+            );
+        } else {
+            await pool.query(
+                'UPDATE usuarios_sistema SET usuario=$1, nombre=$2, perfil_id=$3 WHERE id=$4',
+                [usuario, nombre, perfil_id, id]
+            );
+        }
+        res.json({ success: true });
+    } catch(e) { res.status(500).json({ success: false, error: e.message }); }
+});
+
+app.delete('/api/usuarios_sistema/:id', async (req, res) => {
+    const { id } = req.params;
+    try {
+        await pool.query('DELETE FROM usuarios_sistema WHERE id = $1', [id]);
+        res.json({ success: true });
+    } catch(e) { res.status(500).json({ success: false, error: e.message }); }
 });
 
 app.get('/api/dashboard', async (req, res) => {
@@ -514,6 +843,10 @@ app.get('/api/dashboard', async (req, res) => {
 
 app.get('/api/usuarios', async (req, res) => {
     try {
+        let sync = { configured: false, imported: 0, skipped: 0 };
+        if (usersApiEnabled()) {
+            sync = await syncCompanyUsers();
+        }
         const users = await dbQuery(`
             SELECT u.zk_id, u.nombre_completo, u.rut, u.perfil_id, u.cargo_id, u.centro_costo_id, u.cargo, u.activo,
                    c.id as area_id, c.codigo as area_codigo, c.nombre as area_nombre,
@@ -527,7 +860,15 @@ app.get('/api/usuarios', async (req, res) => {
         const perfiles = await dbQuery('SELECT * FROM perfiles ORDER BY id ASC');
         const cargos = await dbQuery('SELECT * FROM cargos ORDER BY nombre ASC');
         const vales = await dbQuery('SELECT id, nombre FROM vale_tipo ORDER BY hora_inicio ASC');
-        res.json({ users, areas, perfiles, cargos, vales });
+        res.json({
+            users,
+            areas,
+            perfiles,
+            cargos,
+            vales,
+            source: sync.configured ? 'users-api' : 'local',
+            sync
+        });
     } catch (e) { res.status(500).json({ error: e.message }); }
 });
 

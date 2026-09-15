@@ -44,11 +44,11 @@ const Login = () => {
 
         <form onSubmit={handleSubmit} className="space-y-5">
           <div>
-            <label className="block text-sm font-bold text-gray-700 mb-1 uppercase">Usuario</label>
+            <label className="block text-sm font-bold text-gray-700 mb-1 uppercase">Correo o Usuario</label>
             <input 
               type="text" 
               className="w-full border border-gray-300 rounded-lg px-4 py-3 focus:ring-2 focus:ring-karmac-red focus:border-transparent outline-none transition-all"
-              placeholder="Ingrese su usuario"
+              placeholder="ej. usuario@karmac.cl"
               value={formData.usuario}
               onChange={(e) => setFormData({...formData, usuario: e.target.value})}
               required

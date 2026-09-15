@@ -98,6 +98,12 @@ services:
       ZK_PORT: "${ZK_PORT:-4370}"
       SESSION_SECRET: "${SESSION_SECRET:?ERROR: SESSION_SECRET requerido}"
       ALLOWED_ORIGINS: "${ALLOWED_ORIGINS:-http://192.168.10.25}"
+      USERS_API_URL: "${USERS_API_URL:-http://host.docker.internal:3010}"
+      USERS_API_CLIENT_ID: "${USERS_API_CLIENT_ID:-}"
+      USERS_API_CLIENT_SECRET: "${USERS_API_CLIENT_SECRET:-}"
+      USERS_API_COMPANY: "${USERS_API_COMPANY:-}"
+      USERS_API_PAGE_SIZE: "${USERS_API_PAGE_SIZE:-100}"
+      USERS_API_TIMEOUT_MS: "${USERS_API_TIMEOUT_MS:-10000}"
     volumes:
       - ./config.json:/app/config.json
       - app_audio:/app/public/audio

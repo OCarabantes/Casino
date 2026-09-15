@@ -58,8 +58,28 @@ export const AuthProvider = ({ children }) => {
     window.location.href = '/casino/login';
   };
 
+  const isAdmin = Boolean(
+    user?.isSuperAdmin ||
+    user?.role === 'ADMIN' ||
+    user?.role === 'SUPER_ADMIN' ||
+    user?.perfil_id === 2
+  );
+
+  const isSupervisor = Boolean(
+    isAdmin ||
+    user?.role === 'SUPERVISOR'
+  );
+
+  const hasPermission = (permissionCode) => {
+    if (!user) return false;
+    if (user.isSuperAdmin) return true;
+    const perms = Array.isArray(user.permissions) ? user.permissions : [];
+    if (perms.includes('*')) return true;
+    return perms.includes(permissionCode);
+  };
+
   return (
-    <AuthContext.Provider value={{ user, login, logout }}>
+    <AuthContext.Provider value={{ user, login, logout, isAdmin, isSupervisor, hasPermission }}>
       {children}
     </AuthContext.Provider>
   );

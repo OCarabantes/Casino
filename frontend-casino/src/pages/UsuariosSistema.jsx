@@ -77,14 +77,24 @@ const UsuariosSistema = () => {
 
   return (
     <div className="flex flex-col h-[calc(100vh-6rem)]">
-      <div className="flex justify-between items-center mb-6">
+      <div className="flex justify-between items-center mb-4">
         <div>
           <h1 className="text-2xl font-bold text-gray-800">Cuentas Sistema Web</h1>
-          <p className="text-sm text-gray-500">Gestiona accesos y administradores de la APP.</p>
+          <p className="text-sm text-gray-500">Cuentas de acceso y modo de contingencia local de Casino.</p>
         </div>
         <button onClick={() => setIsModalOpen(true)} className="bg-karmac-red text-white py-2 px-4 rounded-lg shadow-md hover:bg-red-700 transition flex items-center">
-          <FiUserPlus className="mr-2" /> Nueva Cuenta
+          <FiUserPlus className="mr-2" /> Nueva Cuenta Local
         </button>
+      </div>
+
+      {/* Banner Informativo sobre API Central de Usuarios */}
+      <div className="bg-blue-50 border-l-4 border-blue-600 p-4 rounded-r-lg mb-6 shadow-sm">
+        <div className="flex items-start">
+          <FiShield className="text-blue-600 text-xl mr-3 mt-0.5 flex-shrink-0" />
+          <div className="text-sm text-blue-900">
+            <span className="font-bold">Autenticación Centralizada Activa:</span> Los usuarios, correos corporativos y roles principales se gestionan centralmente en la <strong>API de Usuarios</strong> (puerto 3010). Las cuentas listadas abajo corresponden al modo local de <em>contingencia y rescate</em> en caso de caída de red.
+          </div>
+        </div>
       </div>
 
       <div className="bg-white rounded-xl shadow-sm border border-gray-200 p-4 mb-6">
